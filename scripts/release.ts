@@ -485,25 +485,32 @@ async function cmdRelease(versionOrBump: string, signing: SigningMode | undefine
 		// Never lowered: the floor starts at the first release with a signed manifest.
 		// Only a release whose signed manifest is actually served counts: a tag whose
 		// publish failed would refuse every install of what the service still answers.
+		//
+		// Fork: storoslop's installer fetches GitHub Releases binaries directly and has
+		// no signed-manifest floor, so skip this upstream-only step when it is absent.
 		const current = /^OMP_VERSION_FLOOR="([^"]+)"$/m.exec(await Bun.file("scripts/install.sh").text())?.[1];
-		if (!current) throw new Error("scripts/install.sh has no OMP_VERSION_FLOOR");
-		const [major, minor] = version.split(".").map(Number) as [number, number];
-		let floor: string | undefined;
-		for (const tag of (await git(["tag", "--list", "v*", "--sort=-v:refname"]).text()).split("\n")) {
-			const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
-			if (!match || Number(match[1]) > major || (Number(match[1]) === major && Number(match[2]) >= minor)) continue;
-			const candidate = match[0].slice(1);
-			if (compareVersions(candidate, current) <= 0) break;
-			if (await servesSignedManifest(candidate)) {
-				floor = candidate;
-				break;
+		if (!current) {
+			console.log("  Installer has no signed-manifest version floor; skipping.\n");
+		} else {
+			const [major, minor] = version.split(".").map(Number) as [number, number];
+			let floor: string | undefined;
+			for (const tag of (await git(["tag", "--list", "v*", "--sort=-v:refname"]).text()).split("\n")) {
+				const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
+				if (!match || Number(match[1]) > major || (Number(match[1]) === major && Number(match[2]) >= minor))
+					continue;
+				const candidate = match[0].slice(1);
+				if (compareVersions(candidate, current) <= 0) break;
+				if (await servesSignedManifest(candidate)) {
+					floor = candidate;
+					break;
+				}
+				console.log(`  ${candidate} has no published signed manifest; not a floor`);
 			}
-			console.log(`  ${candidate} has no published signed manifest; not a floor`);
-		}
-		if (floor) {
-			console.log(`Raising the install scripts' version floor from ${current} to ${floor}\n`);
-			await $`sd '^OMP_VERSION_FLOOR="[^"]+"' ${`OMP_VERSION_FLOOR="${floor}"`} scripts/install.sh`;
-			await $`sd '^\$OmpVersionFloor = "[^"]+"' ${`$$OmpVersionFloor = "${floor}"`} scripts/install.ps1`;
+			if (floor) {
+				console.log(`Raising the install scripts' version floor from ${current} to ${floor}\n`);
+				await $`sd '^OMP_VERSION_FLOOR="[^"]+"' ${`OMP_VERSION_FLOOR="${floor}"`} scripts/install.sh`;
+				await $`sd '^\$OmpVersionFloor = "[^"]+"' ${`$$OmpVersionFloor = "${floor}"`} scripts/install.ps1`;
+			}
 		}
 	}
 
