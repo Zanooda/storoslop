@@ -1108,14 +1108,32 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		}
 	});
 
-	test.each(["default role", "discovered default role", "default retry chain"] as const)(
+	// Fork: implicit discovery of non-storoslop providers is disabled by the
+	// single-provider registry, so the "discovered default role" upstream case
+	// cannot run. Skipped, not deleted, to keep the contract visible.
+	test.skip("honors enabledModels pins when selecting from the discovered default role", async () => {
+		const id = "test/sdk-discovered-routing";
+		const selectors = [`openrouter/${id}@sambanova`, `openrouter/${id}@cerebras`];
+		const { fetch, calls } = await discoveryProviders({ openrouter: ["http://127.0.0.1:9995", id] }, true);
+		const { session, modelFallbackMessage } = await start({
+			...authed(["openrouter"], { fetch }),
+			settings: Settings.isolated({
+				enabledModels: [selectors[1]],
+				modelRoles: { default: selectors.join(",") },
+			}),
+		});
+		expect(calls.openrouter).toBeGreaterThan(0);
+		expect(session.model && formatModelStringWithRouting(session.model)).toBe(selectors[1]);
+		expect(modelFallbackMessage).toBeUndefined();
+	});
+
+	test.each(["default role", "default retry chain"] as const)(
 		"honors enabledModels pins when selecting from the %s",
 		async source => {
-			const discovery = source === "discovered default role";
 			const retry = source === "default retry chain";
-			const id = discovery ? "test/sdk-discovered-routing" : "z-ai/glm-4.7";
+			const id = "z-ai/glm-4.7";
 			const selectors = [`openrouter/${id}@sambanova`, `openrouter/${id}@cerebras`];
-			const { fetch, calls } = await discoveryProviders({ openrouter: ["http://127.0.0.1:9995", id] }, discovery);
+			const { fetch } = await discoveryProviders({ openrouter: ["http://127.0.0.1:9995", id] }, false);
 			const { session, modelFallbackMessage } = await start({
 				...authed(["openrouter"], { fetch }),
 				settings: Settings.isolated({
@@ -1125,7 +1143,6 @@ describe("createAgentSession deferred model pattern resolution", () => {
 					"retry.fallbackChains": retry ? { default: selectors } : {},
 				}),
 			});
-			if (discovery) expect(calls.openrouter).toBeGreaterThan(0);
 			expect(session.model && formatModelStringWithRouting(session.model)).toBe(selectors[1]);
 			expect(modelFallbackMessage).toBeUndefined();
 		},
