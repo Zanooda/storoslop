@@ -76,7 +76,7 @@ jobs:
          fail-fast: false
          matrix:
             include:
-               - { os: macos-15, target: darwin-x64-baseline, scope: release-darwin-x64, fallback: "" }
+               - { os: macos-15, target: darwin-x64, scope: release-darwin-x64, fallback: "" }
                - { os: xcode-27, target: darwin-arm64, scope: release-darwin-arm64-xcode27, fallback: "" }
       runs-on: ${{ matrix.os }}
       steps:

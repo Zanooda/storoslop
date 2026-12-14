@@ -29,10 +29,6 @@ rust_library(
         "src/minimizer/filters/fixtures/**",
         # The zsh help texts `bash/invocation.rs` `include_bytes!`s.
         "src/bash/*.txt",
-        # fixtures the in-crate tests read at compile time
-        "src/bash/vm/zle/testdata/**",
-        "src/testkit/fixtures/**",
-        "src/process/*.txt",
         # The Windows console's terminfo entry (`terminfo_db.rs` `include_bytes!`).
         "src/bash/vm/zsh/terminfo/*",
         # The warm Python spare's bootstrap (`warm.rs` `include_str!`).
