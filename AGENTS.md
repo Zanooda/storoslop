@@ -60,7 +60,7 @@ When authorized to create or edit a contributor-submitted PR, follow the checkli
 
 ## Upstream
 
-This repo is a fork of [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) (originally forked from [Pi](https://github.com/badlogic/pi-mono)). Latest integrated baseline: upstream `main` **`c61a4881a5`**, merged alongside the fork's own `1.4.0` lineage on 2026-11-21 (branch `integrate/oh-my-pi-c61a4881a5`). The fork keeps its own labels — `storoslop` command name, `~/.storoslop` config root, single-provider runtime registry, fork CI topology — while adopting upstream structure and behavior. Deliberate fork deltas are preserved on integration rather than accepted blindly — see the keep-fork / took-upstream decisions in the README "Upstream baseline & reconciliation" section before touching upstream-adjacent files (`package.json`/`Cargo.toml` version lineage, model registry, TUI engine, update flow, CI).
+This repo is a fork of [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) (originally forked from [Pi](https://github.com/badlogic/pi-mono)). Latest integrated baseline: upstream `main` **`91bfdd798e`**, merged alongside the fork's own `1.4.0` lineage on 2026-12-14 (branch `integrate/oh-my-pi-91bfdd798e`). The fork keeps its own labels — `storoslop` command name, `~/.storoslop` config root, single-provider runtime registry, fork CI topology — while adopting upstream structure and behavior. Deliberate fork deltas are preserved on integration rather than accepted blindly — see the keep-fork / took-upstream decisions in the README "Upstream baseline & reconciliation" section before touching upstream-adjacent files (`package.json`/`Cargo.toml` version lineage, model registry, TUI engine, update flow, CI).
 
 ## Code Quality
 

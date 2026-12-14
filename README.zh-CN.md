@@ -609,7 +609,7 @@ storoslop 派生自 [Mario Zechner](https://github.com/mariozechner) 的 [pi-mon
 
 ### 上游基线与整合
 
-除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `33ea58aa7d`**，于 2026-11-04 合并——自 `a536558dc2` 以来共 4971 个提交（上游 `18.11.1` → `18.16.0`）；本 fork 自身的目标版本为 `1.3.8`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
+除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `91bfdd798e`**，于 2026-12-14 合并；本 fork 自身的目标版本为 `1.3.8`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
 
 **保留 fork 的部分**（fork 有意分叉之处予以保留）：
 

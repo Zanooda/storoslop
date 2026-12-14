@@ -28,7 +28,7 @@
 		"directory": "packages/coding-agent"
 	},
 	"bin": {
-		"omp": "src/cli.ts"
+		"storoslop": "src/cli.ts"
 	},
 	"files": [
 		"src",
