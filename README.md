@@ -100,17 +100,14 @@ macOS · Linux · Windows · source builds require bun ≥ 1.4.4
 
 ### Uninstall
 
-```sh
-curl -fsSL https://omp.sh/install | sh -s -- --uninstall
-```
+Remove the installation you chose:
 
-```powershell
-& ([scriptblock]::Create((irm https://omp.sh/install.ps1))) -Uninstall
-```
+- **Installer binary:** delete `~/.local/bin/storoslop` (or `$PI_INSTALL_DIR/storoslop`); on Windows delete `%LOCALAPPDATA%\storoslop\storoslop.exe` and remove that directory from the user `PATH` entry the installer added.
+- **Nix:** remove the flake package you installed from your profile.
+- **mise:** `mise uninstall github:Zanooda/storoslop`.
+- **From source:** delete the clone and the built binary you copied onto your `PATH`.
 
-The uninstaller removes what the install scripts installed: the standalone binary (`~/.local/bin/omp`, or `$PI_INSTALL_DIR/omp`; on Windows `%LOCALAPPDATA%\omp\omp.exe` and the user `PATH` entry the installer added) or the bun global package. It also removes an npm global install of `@oh-my-pi/pi-coding-agent`. For a Homebrew install it prints `brew uninstall omp` for you to run.
-
-omp keeps its state in `~/.omp` (`$HOME/$PI_CONFIG_DIR` when that is set, plus `$XDG_*_HOME/omp` if you ran `omp config init-xdg`): sessions, settings, credentials, caches, and the git worktrees omp created. The uninstaller keeps that state unless you confirm its prompt, which only interactive runs show (PowerShell, or `sh install.sh --uninstall`); `curl … | sh` runs never prompt, so they never delete it on their own. Pass `--purge` (PowerShell: `-Purge`) to uninstall and delete the state without a prompt. Shell completion files and `PATH` lines you added yourself stay in place.
+storoslop keeps its state in `~/.storoslop` (`$HOME/$PI_CONFIG_DIR` when that is set, plus `$XDG_*_HOME/storoslop` if you ran `storoslop config init-xdg`): sessions, settings, credentials, caches, and the git worktrees storoslop created. Uninstalling the binary leaves that state in place; delete those directories yourself to remove it. Shell completion files and `PATH` lines you added yourself also stay in place.
 
 ### Shell completions
 
@@ -571,7 +568,7 @@ $ storoslop --mode rpc --no-session
 `storoslop acp`
 
 The [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol) over JSON-RPC. When the editor advertises capabilities, tool I/O routes through it and writes are gated by `session/request_permission`.
-On SIGTERM or SIGHUP, `omp acp` records its active turn as interrupted. `omp --restore` can resume it.
+On SIGTERM or SIGHUP, `storoslop acp` records its active turn as interrupted. `storoslop --restore` can resume it.
 
 | storoslop tool     | ACP route                           |
 | ------------ | ----------------------------------- |

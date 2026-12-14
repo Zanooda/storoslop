@@ -97,17 +97,14 @@ macOS · Linux · Windows · 源码构建需要 bun ≥ 1.4.4
 
 ### 卸载
 
-```sh
-curl -fsSL https://omp.sh/install | sh -s -- --uninstall
-```
+按你选择的安装方式移除即可：
 
-```powershell
-& ([scriptblock]::Create((irm https://omp.sh/install.ps1))) -Uninstall
-```
+- **安装脚本二进制：** 删除 `~/.local/bin/storoslop`（或 `$PI_INSTALL_DIR/storoslop`）；Windows 上删除 `%LOCALAPPDATA%\storoslop\storoslop.exe`，并从用户 `PATH` 中移除安装程序添加的那个目录。
+- **Nix：** 从 profile 中移除你安装的 flake 包。
+- **mise：** 运行 `mise uninstall github:Zanooda/storoslop`。
+- **从源码构建：** 删除克隆的仓库，以及你复制到 `PATH` 中的编译产物。
 
-安装脚本当初装了什么，卸载程序就清什么：独立二进制（`~/.local/bin/omp`，或 `$PI_INSTALL_DIR/omp`；Windows 上是 `%LOCALAPPDATA%\omp\omp.exe`，以及安装程序加进用户 `PATH` 的条目），或者 bun 全局包。npm 全局安装的 `@oh-my-pi/pi-coding-agent` 也会一并移除。Homebrew 安装的，卸载程序会打印 `brew uninstall omp`，由你自己执行。
-
-omp 的状态都放在 `~/.omp`（如果设置了 `$HOME/$PI_CONFIG_DIR`，就是那个目录；如果运行过 `omp config init-xdg`，还会用到 `$XDG_*_HOME/omp`）：会话、设置、凭据、缓存，还有 omp 创建的 git worktree。这些状态默认保留，只有你在提示里确认，才会删除；提示只在交互式运行时出现（PowerShell，或 `sh install.sh --uninstall`）。`curl … | sh` 这类运行从不弹提示，因此不会自行删掉状态。想卸载时把状态一并删掉、又不想被问，就加上 `--purge`（PowerShell：`-Purge`）。你自己添加的 shell 补全文件和 `PATH` 条目会原样保留。
+storoslop 的状态都放在 `~/.storoslop`（如果设置了 `$HOME/$PI_CONFIG_DIR`，就是那个目录；如果运行过 `storoslop config init-xdg`，还会用到 `$XDG_*_HOME/storoslop`）：会话、设置、凭据、缓存，还有 storoslop 创建的 git worktree。卸载二进制不会删除这些状态；需要自行删除上述目录。你自己添加的 shell 补全文件和 `PATH` 条目也会原样保留。
 
 ### Shell 补全
 
@@ -568,7 +565,7 @@ $ storoslop --mode rpc --no-session
 `storoslop acp`
 
 基于 JSON-RPC 的 [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)。当编辑器声明了相应能力时，工具 I/O 会经由编辑器路由，写入操作需通过 `session/request_permission` 授权。
-收到 SIGTERM 或 SIGHUP 时，`omp acp` 会把正在进行的回合标记为已中断；之后可用 `omp --restore` 恢复。
+收到 SIGTERM 或 SIGHUP 时，`storoslop acp` 会把正在进行的回合标记为已中断；之后可用 `storoslop --restore` 恢复。
 
 | storoslop 工具 | ACP 路由                            |
 | ------------ | ----------------------------------- |
