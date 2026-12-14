@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Integrated upstream `main` `91bfdd798e` (8,282 commits): adopted upstream features and fixes while preserving the fork's single-provider runtime (`storoslop/deepseek-v4.1-flash`), storoslop branding/CI, hidden-thinking default, and GitHub-release-only update flow
+- Hardened memory and loop behavior: memory is an essential tool with keyed upsert, entry caps, a secret guard, topic files under `~/.storoslop/memory/topics/`, and a per-session snapshot that preserves prompt-cache prefixes; `read.summarize.enabled` now defaults to false
+- Autoprompt gains `/autoprompt stop|status`, runtime completion gating, and spawn depth 3 while active; `ap-*` personas stay hidden unless `/autoprompt` is active, and waits default to 30 s with anti-polling guidance
+
 ### Fixed
 
 - Installation docs and the Windows installer no longer reference npm or Homebrew packages that are not published; installs use GitHub Releases binaries or a source build.

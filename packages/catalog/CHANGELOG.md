@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- storoslop now uses append-only context so prompt caches stay warm, and its bundled `deepseek-v4.1-flash` pricing is synced to $0.15 input, $0.60 output and $0.003 cached-read per million tokens
+
 ## [1.4.1] - 2026-11-22
 
 ### Changed
