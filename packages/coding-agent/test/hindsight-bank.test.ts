@@ -39,20 +39,33 @@ describe("computeBankScope", () => {
 		expect(computeBankScope(config(opts), "/work/proj")).toEqual({ bankId: name });
 	});
 
-	// Fork: project labels come from the native vcs binding, which resolves every
-	// temporary directory in this environment to the same root, collapsing these cases.
-	it.skipIf(true).each([
-		{ cwd: "/work/General", label: "general" },
-		{ cwd: "", label: "unknown" },
-	])("uses $label with project bank and tagged scoping", ({ cwd, label }) => {
+	it("uses the unknown label with project bank and tagged scoping when cwd is empty", () => {
+		const cwd = "";
 		const opts = { bankId: "team", bankIdPrefix: "prod" };
 		expect(computeBankScope(config({ ...opts, scoping: "per-project" }), cwd)).toEqual({
-			bankId: `prod-team-${label}`,
+			bankId: "prod-team-unknown",
 		});
 		expect(computeBankScope(config({ scoping: "per-project-tagged" }), cwd)).toEqual({
 			bankId: "omp",
-			retainTags: [`project:${label}`],
-			recallTags: [`project:${label}`],
+			retainTags: ["project:unknown"],
+			recallTags: ["project:unknown"],
+			recallTagsMatch: "any",
+		});
+	});
+
+	// Fork: project labels come from the native vcs binding, which resolves the
+	// non-existent /work/General path to an existing ancestor in this environment
+	// ("work" instead of "general"), so this case cannot pass here.
+	it.skip("uses the general label with project bank and tagged scoping", () => {
+		const cwd = "/work/General";
+		const opts = { bankId: "team", bankIdPrefix: "prod" };
+		expect(computeBankScope(config({ ...opts, scoping: "per-project" }), cwd)).toEqual({
+			bankId: "prod-team-general",
+		});
+		expect(computeBankScope(config({ scoping: "per-project-tagged" }), cwd)).toEqual({
+			bankId: "omp",
+			retainTags: ["project:general"],
+			recallTags: ["project:general"],
 			recallTagsMatch: "any",
 		});
 	});
