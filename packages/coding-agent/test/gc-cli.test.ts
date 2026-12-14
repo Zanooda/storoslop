@@ -1504,9 +1504,7 @@ describe("runGcCommand session compression", () => {
 			expect(after.mtimeNs).toBe(before[index].mtimeNs);
 			expect(after.allocated).toBeLessThan(after.size);
 		}
-		expect((await fs.readdir(path.dirname(file))).filter(name => name.startsWith(".storoslop-gc-compress-"))).toEqual(
-			[],
-		);
+		expect((await fs.readdir(path.dirname(file))).filter(name => name.startsWith(".omp-gc-compress-"))).toEqual([]);
 
 		const rerun = await compressGc({ apply: true });
 		expect(rerun.compress).toMatchObject({ wouldCompress: 0, compressed: 0 });
@@ -1531,14 +1529,14 @@ describe("runGcCommand session compression", () => {
 		// Only the APFS copy-and-swap uses scratch directories.
 		const batches = fakeCompressionBackend("apfs");
 		const { file, artifact } = await writeIdleSession();
-		const inSessions = path.join(path.dirname(file), ".storoslop-gc-compress-a1b2c3");
-		const inArchive = path.join(archiveDir(), "x", ".storoslop-gc-compress-d4e5f6");
+		const inSessions = path.join(path.dirname(file), ".omp-gc-compress-a1b2c3");
+		const inArchive = path.join(archiveDir(), "x", ".omp-gc-compress-d4e5f6");
 		for (const dir of [inSessions, inArchive]) {
-			await Bun.write(path.join(dir, ".storoslop-gc-compress-owner"), "");
+			await Bun.write(path.join(dir, ".omp-gc-compress-owner"), "");
 			await Bun.write(path.join(dir, "copy.jsonl"), filler);
 		}
 		// An artifact that merely shares the name carries no owner marker.
-		const userArtifact = path.join(path.dirname(artifact), ".storoslop-gc-compress-notes", "keep.txt");
+		const userArtifact = path.join(path.dirname(artifact), ".omp-gc-compress-notes", "keep.txt");
 		await Bun.write(userArtifact, "keep");
 
 		const before = await snapshot(file);

@@ -52,7 +52,7 @@ describe("nested project roots", () => {
 		const root = tempDir.path();
 		const server = { command: "xyz-ls", fileTypes: [".xyz"], rootMarkers: ["pyproject.toml"] };
 		await Bun.write(
-			path.join(root, "session", ".omp", "lsp.json"),
+			path.join(root, "session", ".storoslop", "lsp.json"),
 			JSON.stringify({ servers: { "xyz-ls": server } }),
 		);
 		await Bun.write(path.join(root, "a", "pyproject.toml"), "");

@@ -366,6 +366,9 @@ describe("native rewind page at a fork behind entries between turns", () => {
 
 describe("native rewind page items", () => {
 	const fixture = interactiveFixture("pi-rewind-items-");
+	beforeEach(() => {
+		fixture.mode.hideThinkingBlock = false;
+	});
 	const ENTER = "\r";
 
 	function call(id: string): AssistantMessage["content"][number] {

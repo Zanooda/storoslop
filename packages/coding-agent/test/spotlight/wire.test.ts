@@ -139,6 +139,7 @@ async function toolSession(
 		settings: Settings.isolated({
 			"bashInterceptor.enabled": false,
 			"bash.direnv": "off",
+			"read.summarize.enabled": true,
 			"read.summarize.minTotalLines": 0,
 			"read.summarize.unfoldUntil": 0,
 			"read.summarize.unfoldLimit": 0,

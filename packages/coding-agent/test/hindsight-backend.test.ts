@@ -549,13 +549,13 @@ describe("hindsightBackend live bank routing", () => {
 		await hindsightBackend.applySettings!(session as never, ["hindsight.bankId"]);
 
 		const next = session.getHindsightSessionState();
-		expect(next?.bankId).toBe("storoslop");
+		expect(next?.bankId).toBe("omp");
 
 		await next!.enqueueRetain("call-reset-global", [{ content: "post-reset global fact" }]);
 		await next!.flushRetainQueue();
 
 		expect(retainBatchSpy).toHaveBeenCalledTimes(1);
-		expect(retainBatchSpy.mock.calls[0][0]).toBe("storoslop");
+		expect(retainBatchSpy.mock.calls[0][0]).toBe("omp");
 	});
 
 	// Fails with sources identical to upstream (the routing rebuild listener does not

@@ -9,7 +9,9 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import * as pluginHelpers from "@oh-my-pi/pi-coding-agent/discovery/helpers";
 import { clearOmpExtensionCliRoots } from "@oh-my-pi/pi-coding-agent/discovery/omp-extension-roots";
+import { CURRENT_SETUP_VERSION } from "@oh-my-pi/pi-coding-agent/config/setup-version";
 import { buildModelScopeNotification, runRootCommand } from "@oh-my-pi/pi-coding-agent/main";
+import { cfgSetupVersion } from "@oh-my-pi/pi-coding-agent/modes/settings";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
 import { beginStartupComposer } from "@oh-my-pi/pi-coding-agent/modes/startup-composer";
 import { stopPendingStartupComposer } from "@oh-my-pi/pi-coding-agent/modes/startup-frame";
@@ -62,6 +64,7 @@ describe("startup model fallback notice after first-run setup", () => {
 		setProjectDir(tmp.path());
 		initTheme();
 		settings = await Settings.init({ inMemory: true, cwd: tmp.path() });
+		cfgSetupVersion.set(settings, CURRENT_SETUP_VERSION);
 		disableStartupChrome(settings);
 		testSession = await createTestSession({ inMemory: true });
 		// The launch has no default model: sdk.ts starts its agent with an undefined initial model.

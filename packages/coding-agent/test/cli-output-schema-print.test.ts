@@ -74,7 +74,7 @@ async function runCli(
 		// Non-reasoning, so the CLI sends no thinking-effort probes before the run.
 		models: [{ id: "loopback-model", reasoning: false }],
 	};
-	await Bun.write(path.join(home, ".omp", "agent", "models.yml"), JSON.stringify({ providers: { loopback } }));
+	await Bun.write(path.join(home, ".storoslop", "agent", "models.yml"), JSON.stringify({ providers: { loopback } }));
 	const proc = Bun.spawn(
 		[
 			process.execPath,

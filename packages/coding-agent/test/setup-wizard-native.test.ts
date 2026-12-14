@@ -135,8 +135,8 @@ describe("the setup page in Tern", () => {
 			"row:omp.setup.head",
 			"col:omp.setup.body",
 		]);
-		expect(region(ui.page(), "layer")[0]?.p?.title).toBe("Sign in to your providers");
-		expect(names(region(ui.page(), "layer"))).toEqual(["picker:omp.setup.sheet"]);
+		expect(region(ui.page(), "layer")).toEqual([]);
+		expect(byRole(region(ui.page(), "main"), "omp.setup.storoslop")).toBeDefined();
 
 		ui.type(ESCAPE);
 		await settle();
@@ -164,7 +164,7 @@ describe("the setup page in Tern", () => {
 			await settle();
 
 			expect(screen(ui.page())).toEqual(["col:omp.setup.scene"]);
-			expect(region(ui.page(), "layer")[0]?.p?.title).toBe("Sign in to your providers");
+			expect(byRole(region(ui.page(), "main"), "omp.setup.storoslop")).toBeDefined();
 
 			ui.type(ESCAPE);
 			await done;
@@ -191,31 +191,22 @@ describe("the setup page in Tern", () => {
 		expect(ui.page()).toBeUndefined();
 	}
 
-	it("shows a sign-in as a sheet over the page, typed into and left with Escape", async () => {
+	it("shows the storoslop sign-in scene and accepts a typed API key", async () => {
 		await using ui = await nativeShell();
 		const done = runProviderSetupWizard(setupContext(ui.shell).ctx);
 		ui.type(ENTER);
 		await settle();
 
-		// The first row is a vendor group: Enter opens its sign-in methods, Enter again starts the first.
-		ui.type(ENTER);
-		await settle();
-		expect(names(region(ui.page(), "layer"))).toEqual(["picker:omp.setup.sheet"]);
-		ui.type(ENTER);
-		await settle();
-		expect(names(region(ui.page(), "layer"))).toEqual(["overlay:omp.overlay.login"]);
-		// Where the dialog is mounted the page keeps bare columns: the sheet is all Tern draws of it.
-		expect(byRole(region(ui.page(), "main"), "omp.setup.body")?.c).toEqual([{ k: "col", c: [{ k: "col" }] }]);
+		expect(screen(ui.page())).toEqual(["col:omp.setup.scene"]);
+		expect(byRole(region(ui.page(), "main"), "omp.setup.storoslop")).toBeDefined();
 
 		ui.type("sk");
 		expect(ui.node("input").p.text).toBe("sk");
 
 		ui.type(ESCAPE);
 		await settle();
-		expect(names(region(ui.page(), "layer"))).toEqual(["picker:omp.setup.sheet"]);
-		expect(screen(ui.page())).toEqual(["col:omp.setup.scene"]);
+		expect(screen(ui.page())).toEqual(["col:omp.setup.outro"]);
 
-		ui.type(ESCAPE);
 		ui.type(ESCAPE);
 		await done;
 	});
@@ -226,7 +217,7 @@ describe("the setup page in Tern", () => {
 			model("alpha", "Alpha Local"),
 			model("beta", "Beta Local"),
 		]);
-		const scenes = ALL_SCENES.filter(scene => scene.id === "providers" || scene.id === "model");
+		const scenes = ALL_SCENES.filter(scene => scene.id === "storoslop" || scene.id === "model");
 		const done = runSetupWizard(ctx, scenes);
 
 		ui.type(ENTER);

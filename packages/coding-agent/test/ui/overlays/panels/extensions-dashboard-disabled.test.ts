@@ -33,7 +33,7 @@ async function load(globalDisabled: string[], project: Layer = {}, overlay?: Lay
 	const projectDir = path.join(dir.path(), "project");
 	const overlayFile = path.join(dir.path(), "overlay.yml");
 	await Bun.write(path.join(agentDir, "config.yml"), YAML.stringify({ disabledExtensions: globalDisabled }));
-	await Bun.write(path.join(projectDir, ".omp", "config.yml"), YAML.stringify(project));
+	await Bun.write(path.join(projectDir, ".storoslop", "config.yml"), YAML.stringify(project));
 	if (overlay) await Bun.write(overlayFile, YAML.stringify(overlay));
 	const settings = await Settings.loadIsolated({
 		cwd: projectDir,

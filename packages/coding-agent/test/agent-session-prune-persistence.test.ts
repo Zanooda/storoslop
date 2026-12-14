@@ -13,7 +13,13 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { logger } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
-import { createTestSession, disposeTestSessions, harnessDir, sonnet } from "./helpers/t-agent-session-7";
+import {
+	createTestRegistry,
+	createTestSession,
+	disposeTestSessions,
+	harnessDir,
+	sonnet,
+} from "./helpers/t-agent-session-7";
 import { userMsg as user } from "./utilities";
 
 const BIG_CALL_ID = "call-big-useless";
@@ -66,11 +72,14 @@ function setup(options: { seed?: (sessionManager: SessionManager) => void } = {}
 	].forEach(message => sessionManager.appendMessage(message));
 	options.seed?.(sessionManager);
 	const advisorModel = createMockModel({ provider: "anthropic", handler: { content: [ADVISOR_REPLY] } });
+	const registry = createTestRegistry("anthropic");
+	registry.authStorage.keys.setRuntime("storoslop", "test-key");
 	const { session } = createTestSession({
 		sessionManager,
 		messages: [],
 		mock: { provider: "anthropic", handler: { content: ["Primary step done."] } },
 		settings: { "compaction.dropUseless": true, "compaction.supersedeReads": true },
+		registry,
 		config: {
 			advisorStreamFn: advisorModel.stream,
 			// Enough for `#withEvalStateContext` to append its synthetic message once history holds an `eval` call.

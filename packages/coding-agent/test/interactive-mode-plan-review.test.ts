@@ -1705,11 +1705,6 @@ describe("InteractiveMode plan review rendering", () => {
 		session.settings.setModelRole("slow", "storoslop/slop-v3-flash");
 		session.settings.setModelRole("plan", "storoslop/slop-v3-flash");
 		session.setThinkingLevel(ThinkingLevel.High);
-		await enterPlanMode({ default: `${SONNET}:off`, slow: OPUS, plan: OPUS });
-		contextUsage(undefined);
-		stubPrompt();
-		const applyRole = vi.spyOn(session, "applyRoleModel");
-		pickOnTier("keep", "default");
 
 		const planFilePath = "local://PLAN.md";
 		const resolvedPlanPath = resolveLocalUrlToPath(planFilePath, {
@@ -2004,7 +1999,13 @@ describe("InteractiveMode plan review rendering", () => {
 	});
 
 	it("executes on the pre-plan model when approve-and-compact finds nothing to compact", async () => {
-		await enterPlanMode({ default: SONNET, plan: OPUS });
+		const prePlanModel = session.modelRegistry.find("storoslop", "slop-v3");
+		const planModel = session.modelRegistry.find("storoslop", "slop-v3-flash");
+		if (!prePlanModel || !planModel) throw new Error("Expected slop-v3 + slop-v3-flash to exist in registry");
+		await enterPlanMode({
+			default: `${prePlanModel.provider}/${prePlanModel.id}`,
+			plan: `${planModel.provider}/${planModel.id}`,
+		});
 		// Two short messages pass the command's gate but fit the kept tail: session.compact() rejects as a no-op.
 		session.sessionManager.appendMessage({ role: "user", content: "seed one", timestamp: Date.now() - 2 });
 		session.sessionManager.appendMessage({ role: "user", content: "seed two", timestamp: Date.now() - 1 });
@@ -2019,8 +2020,8 @@ describe("InteractiveMode plan review rendering", () => {
 		await approve();
 
 		expect(error).not.toHaveBeenCalled();
-		expect(executedOn).toBe(SONNET_ID);
-		expect(session.model?.id).toBe(SONNET_ID);
+		expect(executedOn).toBe(prePlanModel.id);
+		expect(session.model?.id).toBe(prePlanModel.id);
 	});
 
 	it("runs the compact-path model transition before the compaction queue flushes", async () => {

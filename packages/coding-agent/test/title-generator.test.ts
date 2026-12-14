@@ -685,14 +685,14 @@ describe("terminal title runtime", () => {
 			resetEmitted();
 
 			setTerminalTitleState("working");
-			expect(emittedTitles()).toEqual(["S ⠋ windows-project"]);
+			expect(emittedTitles()).toEqual(["S ⠙ windows-project"]);
 
 			resetEmitted();
 			vi.advanceTimersByTime(DEFAULT_TITLE_SPINNER_INTERVAL_MS * 2);
 			const titles = emittedTitles();
 			expect(titles.length).toBeGreaterThan(0);
 			expect(titles.every(title => SPINNER_FRAMES.some(frame => title.includes(frame)))).toBe(true);
-			expect(titles.some(title => title !== "S ⠋ windows-project")).toBe(true);
+			expect(titles.some(title => title !== "S ⠙ windows-project")).toBe(true);
 		});
 	});
 
@@ -722,7 +722,7 @@ describe("terminal title runtime", () => {
 			setSessionTerminalTitle("vscode-project");
 			resetEmitted();
 			setTerminalTitleState("working");
-			expect(emittedTitles()).toEqual(["π : vscode-project"]);
+			expect(emittedTitles()).toEqual(["S : vscode-project"]);
 			resetEmitted();
 			vi.advanceTimersByTime(DEFAULT_TITLE_SPINNER_INTERVAL_MS * 4);
 			expect(emittedTitles()).toEqual([]);

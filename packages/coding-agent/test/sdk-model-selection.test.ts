@@ -9,7 +9,12 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
 import { DEFAULT_MODEL_PER_PROVIDER } from "@oh-my-pi/pi-catalog/provider-models/descriptors";
 import { type Args, parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
-import { ModelRegistry, type ProviderConfigInput } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import {
+	allowUnrestrictedChatProvidersForTest,
+	ModelRegistry,
+	type ProviderConfigInput,
+	resetChatProviderRestrictionForTest,
+} from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import {
 	formatModelStringWithRouting,
 	getModelMatchPreferences,
@@ -139,6 +144,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 	const sessions: AgentSession[] = [];
 
 	beforeAll(() => {
+		allowUnrestrictedChatProvidersForTest();
 		fixtureDir = path.join(os.tmpdir(), `pi-sdk-model-selection-fixture-${Snowflake.next()}`);
 		fs.mkdirSync(fixtureDir, { recursive: true });
 		fixtureAuthStorage = createInMemoryAuthStorage();
@@ -162,6 +168,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 	});
 
 	afterAll(() => {
+		resetChatProviderRestrictionForTest();
 		fixtureAuthStorage.close();
 		removeSyncWithRetries(fixtureDir);
 	});

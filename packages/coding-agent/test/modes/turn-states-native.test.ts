@@ -71,6 +71,7 @@ describe("turn states", () => {
 	it("hides and shows a finished reply’s thinking when thinking visibility changes", async () => {
 		const { mode } = harness;
 
+		mode.hideThinkingBlock = false;
 		mode.noteDisplayableThinkingContent(message);
 		mode.presentAssistant(message);
 		await using ui = await nativeShell(mode.shell);

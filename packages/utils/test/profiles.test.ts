@@ -185,9 +185,9 @@ it.each([
 });
 
 it.each([
-	["../work", "Invalid storoslop profile"],
-	["work/team", "Invalid storoslop profile"],
-	["WORK", "Invalid storoslop profile"],
+	["../work", "Invalid OMP profile"],
+	["work/team", "Invalid OMP profile"],
+	["WORK", "Invalid OMP profile"],
 	["work.", "cannot end with"],
 	["con", "Windows reserved device name"],
 	["PRN", "Windows reserved device name"],

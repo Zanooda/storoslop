@@ -146,7 +146,7 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
 		await using temp = await TempDir.create(trackedFilesPrefix("omp-touch-xdg-"));
 		await initRepo(temp.path());
 		for (const category of ["data", "state", "cache"])
-			await fs.mkdir(temp.join(category, "omp", "profiles", "touch-test"), { recursive: true });
+			await fs.mkdir(temp.join(category, "storoslop", "profiles", "touch-test"), { recursive: true });
 		const restore = __saveDirsForTests();
 		try {
 			await withEnv(
@@ -159,11 +159,11 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
 					setProfile("touch-test");
 					const privacy = getFileChangePrivacy();
 					for (const category of ["data", "state", "cache"]) {
-						expect(await reportedAfterEdit(temp.join(category, "omp", "private.txt"), privacy)).toEqual([]);
+						expect(await reportedAfterEdit(temp.join(category, "storoslop", "private.txt"), privacy)).toEqual([]);
 					}
 					for (const checkout of [
-						temp.join("data", "omp", "wt", "checkout"),
-						temp.join("data", "omp", "profiles", "touch-test", "remote", "mount"),
+						temp.join("data", "storoslop", "wt", "checkout"),
+						temp.join("data", "storoslop", "profiles", "touch-test", "remote", "mount"),
 					]) {
 						expect(await reportedAfterEdit(path.join(checkout, "source.txt"), privacy)).toEqual(["after"]);
 					}

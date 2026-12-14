@@ -28,6 +28,7 @@ import { createModelBrowserSource } from "./model-browser-source";
 import {
 	cfgColorBlindMode,
 	cfgComposerShape,
+	cfgMotionResolved,
 	cfgSetupVersion,
 	cfgSymbolPreset,
 	cfgThemeDark,
@@ -202,8 +203,8 @@ export async function runSetupWizard(
 	const shown = ctx.shell.native() ? scenes.filter(scene => !TERMINAL_ONLY_SCENES[scene.id]) : scenes;
 	if (shown.length > 0) {
 		const host = createSetupHost(ctx);
-		// Fork: start directly at the first onboarding scene without the animated splash.
-		const animate = false;
+		// Reduced or no motion: no splash, dissolve or outro, so nothing needs the ticking clock.
+		const animate = cfgMotionResolved.get(ctx.settings).effects;
 		const clock = animate ? setupClock() : stillClock();
 		await presentFullscreen<void>(ctx.shell, screen => {
 			const { promise, resolve } = Promise.withResolvers<void>();
@@ -231,6 +232,7 @@ export async function runSetupWizard(
 	ctx.statusLine.refresh();
 	ctx.updateEditorBorderColor();
 	if (options.markComplete !== false) await markSetupWizardComplete(ctx.settings);
+	if (options.playWelcomeIntro !== false) ctx.playWelcomeIntro();
 }
 
 /** Open provider sign-in alone, without completing onboarding or replaying the welcome intro. */

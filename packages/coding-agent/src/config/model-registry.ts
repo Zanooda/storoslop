@@ -5598,8 +5598,9 @@ export class ModelRegistry {
 
 	getDiscoverableProviders(): string[] {
 		// Fork: storoslop is the only provider; local/discoverable (ollama,
-		// llama.cpp, lm-studio) models are not surfaced.
-		return [];
+		// llama.cpp, lm-studio) models are not surfaced in production.
+		if (chatProviderPolicyIsRestricted()) return [];
+		return this.#discoverableProviders.map(config => config.provider);
 	}
 
 	/** Canonical id of a configured or extension-backed discovery provider. */

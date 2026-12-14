@@ -234,7 +234,7 @@ describe("report bundle contents", () => {
 			buffer.recordEvent({ event: "message_delta", data, raw: ["event: message_delta", `data: ${data}`] }, model);
 		}
 		const rawSseText = buffer.toRawText();
-		expect(rawSseText).toContain(": storoslop-debug-dropped records=");
+		expect(rawSseText).toContain(": omp-debug-dropped records=");
 		const requests = new RequestMonitor();
 		void requests
 			.begin(model)

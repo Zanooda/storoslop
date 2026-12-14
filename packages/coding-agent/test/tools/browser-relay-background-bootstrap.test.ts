@@ -136,14 +136,14 @@ it.skip("forwards panel calls to the relay, answers them by id, and fails them w
 it("drops an RPC's answer once the link epoch it came in on ended", () => {
 	const { sent } = runProbe({ scenario: "epoch" });
 	expect(sent.filter(frame => frame.t === "hello")).toHaveLength(2);
-	expect(rpcResults(sent)).toEqual([{ t: "rpcResult", id: 2, ok: true, result: null }]);
+	expect(rpcResults(sent)).toEqual([{ t: "rpcResult", id: 2, ok: true, result: {} }]);
 });
 
 it("reassembles relay lines the host split into chunks", () => {
 	const { sent } = runProbe({ scenario: "chunk" });
 	expect(rpcResults(sent).sort((a, b) => Number(a.id) - Number(b.id))).toEqual([
-		{ t: "rpcResult", id: 1, ok: true, result: null },
-		{ t: "rpcResult", id: 2, ok: true, result: null },
+		{ t: "rpcResult", id: 1, ok: true, result: {} },
+		{ t: "rpcResult", id: 2, ok: true, result: {} },
 	]);
 });
 
@@ -266,11 +266,11 @@ it("injects the overlay for a relay mount, draws input only where mounted, and h
 		{ t: "rpcResult", id: 2, ok: true, result: {} },
 	]);
 	expect(tabMessages!.filter(sent => sent.tabId === 5).map(sent => sent.message)).toEqual([
-		{ storoslop: "overlay", op: "mount" },
-		{ storoslop: "overlay", op: "mount" },
-		{ storoslop: "overlay", op: "input", input: { kind: "move", x: 10, y: 20 } },
+		{ omp: "overlay", op: "mount" },
+		{ omp: "overlay", op: "mount" },
+		{ omp: "overlay", op: "input", input: { kind: "move", x: 10, y: 20 } },
 	]);
 	expect(tabMessages!.filter(sent => sent.tabId === 6).map(sent => sent.message)).toEqual([
-		{ storoslop: "overlay", op: "hide" },
+		{ omp: "overlay", op: "hide" },
 	]);
 });

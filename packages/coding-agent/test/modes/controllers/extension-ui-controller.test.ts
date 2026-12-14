@@ -916,7 +916,7 @@ describe("ExtensionUiController OSC 7501 run status", () => {
 		h.press("enter");
 		expect(await confirm).toBe(true);
 		// The queued paste menu shows next, and the run is back to working, not waiting on the user.
-		expect(writes.slice(1)).toEqual([report("state=working:app=omp")]);
+		expect(writes.slice(1)).toEqual([report("state=working:app=storoslop")]);
 		h.press("escape");
 		expect(await menu).toBeUndefined();
 		expect(writes).toHaveLength(2);

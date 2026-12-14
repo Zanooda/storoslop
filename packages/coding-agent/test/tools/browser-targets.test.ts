@@ -289,7 +289,9 @@ describe("browser open with a mirrored WSL relay", () => {
 					return Response.json({ ompRelayVersion: "1.0.0", ompRelayInstance: replacementKind.windowsInstance });
 				},
 			});
-			await expect(invoke(tool, open)).rejects.toThrow(/bound Windows omp browser relay.*did not answer from WSL/);
+			await expect(invoke(tool, open)).rejects.toThrow(
+				/bound Windows storoslop browser relay.*did not answer from WSL/,
+			);
 			expect(windows).toHaveBeenCalledTimes(2);
 			windows.mockResolvedValue(replacementKind);
 			await expect(invoke(tool, open)).rejects.toThrow(/bound to a different browser/);
@@ -355,7 +357,7 @@ describe("browser targets with the relay", () => {
 			expect(methods).toEqual(["GET"]);
 			mode.mockReturnValue("nat");
 			expect(await rejectionOf(invoke(tool, { action: "targets", app: "relay" }))).toMatchObject({
-				message: expect.stringMatching(/^No omp browser relay found/),
+				message: expect.stringMatching(/^No storoslop browser relay found/),
 			});
 			expect(windows).toHaveBeenCalledTimes(2);
 		} finally {
@@ -372,7 +374,7 @@ describe("browser targets with the relay", () => {
 			const tool = session();
 			expect(await rejectionOf(invoke(tool, { action: "open", app: "relay" }))).toMatchObject({
 				message: expect.stringMatching(
-					/^No omp browser relay found: omp has no relay endpoint to use, and no runnable native host launcher at ~.*`omp browser-relay install --no-chrome` .*`omp browser-relay install` sets the relay up/,
+					/^No storoslop browser relay found: storoslop has no relay endpoint to use, and no runnable native host launcher at ~.*`storoslop browser-relay install --no-chrome` .*`storoslop browser-relay install` sets the relay up/,
 				),
 			});
 			const launcher = relayNativeHostLauncher();
@@ -388,7 +390,7 @@ describe("browser targets with the relay", () => {
 			await fs.chmod(launcher, 0o700);
 			expect(await rejectionOf(invoke(tool, { action: "open", app: "relay" }))).toMatchObject({
 				message: expect.stringMatching(
-					/^No omp browser relay found: omp has no relay endpoint to use\. Chrome may be closed.*`omp browser-relay install --no-chrome` .*`omp browser-relay install` sets the relay up/,
+					/^No storoslop browser relay found: storoslop has no relay endpoint to use\. Chrome may be closed.*`storoslop browser-relay install --no-chrome` .*`storoslop browser-relay install` sets the relay up/,
 				),
 			});
 		} finally {

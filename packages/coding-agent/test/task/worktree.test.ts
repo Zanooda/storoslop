@@ -152,7 +152,7 @@ describe("worktree isolation helpers", () => {
 			fellBack: false,
 			fallbackReason: null,
 		});
-		expect((await fs.readdir(mounted)).sort()).toEqual([".storoslop-retained-backend.json", "m", "upper"]);
+		expect((await fs.readdir(mounted)).sort()).toEqual([".omp-retained-backend.json", "m", "upper"]);
 		expect(await readRetainedMountBackend(mounted)).toBe(natives.IsoBackendKind.Overlayfs);
 	});
 
@@ -315,7 +315,7 @@ describe("worktree isolation helpers", () => {
 
 					// Task branches stay behind in the shared fixture; their names are unique per test.
 					const taskId = `older-parent-${agentCommits}`;
-					const branchName = `storoslop/task/${taskId}`;
+					const branchName = `omp/task/${taskId}`;
 					expect((await commitToBranch(iso, baseline, taskId, "older parent"))?.branchName).toBe(branchName);
 					expect(await runGit(repo, ["diff", "--name-status", baselineSha, branchName])).toBe(expected);
 					if (agentCommits) expect(await runGit(repo, ["show", `${branchName}:merged.txt`])).toBe("agent edit");
@@ -793,7 +793,7 @@ describe("commitToBranch preserves agent commits", () => {
 	type AiMessage = (diff: string) => Promise<string | null>;
 	async function commitTask(baseline: WorktreeBaseline, taskId: string, aiMessage?: AiMessage): Promise<string> {
 		const result = await commitToBranch(isolation, baseline, taskId, undefined, aiMessage);
-		const branch = `storoslop/task/${taskId}`;
+		const branch = `omp/task/${taskId}`;
 		expect(result?.branchName).toBe(branch);
 		expect(result?.baseSha).toBe(baseline.root.headCommit);
 		return branch;
@@ -929,13 +929,13 @@ describe("commitToBranch preserves agent commits", () => {
 		const result = await commitToBranch(isolation, baseline, "modified-lock", undefined);
 
 		expect(result?.rootPatch ?? "").toContain("+pid 3");
-		expect(result?.branchName).toBe("storoslop/task/modified-lock");
-		expect(await runGit(parent, ["show", "storoslop/task/modified-lock:.beads.gate.lock"])).toBe("pid 3");
+		expect(result?.branchName).toBe("omp/task/modified-lock");
+		expect(await runGit(parent, ["show", "omp/task/modified-lock:.beads.gate.lock"])).toBe("pid 3");
 
 		const merge = await mergeTaskBranches(parent, [
 			{ branchName: result!.branchName!, taskId: "modified-lock", baseSha: result!.baseSha! },
 		]);
-		expect(merge).toEqual({ failed: [], merged: ["storoslop/task/modified-lock"] });
+		expect(merge).toEqual({ failed: [], merged: ["omp/task/modified-lock"] });
 	});
 
 	// A lock the isolation held and the task left alone is not the task's change,

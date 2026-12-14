@@ -44,7 +44,7 @@ async function runSlowBashCall(
 		},
 	});
 	try {
-		const agentDir = tempDir.join("home", ".omp", "agent");
+		const agentDir = tempDir.join("home", ".storoslop", "agent");
 		await Bun.write(
 			path.join(agentDir, "models.yml"),
 			JSON.stringify({
