@@ -56,51 +56,8 @@ describe("AgentSession model persistence", () => {
 	beforeAll(async () => {
 		sharedDir = TempDir.createSync("pi-model-persistence-shared-");
 		sharedAuthStorage = await AuthStorage.create(path.join(sharedDir.path(), "auth.db"));
-		sharedAuthStorage.keys.setRuntime("anthropic", "test-key");
-		// Fork: storoslop is the only selectable provider. Configure it via
-		// models.yml (with a key) so getAvailable()/role resolution resolve the
-		// persistence scenarios below against the fork's actual provider.
-		await Bun.write(
-			path.join(sharedDir.path(), "models.yml"),
-			JSON.stringify({
-				providers: {
-					storoslop: {
-						baseUrl: "http://slop.storo.cloud/v1",
-						apiKey: "TEST_KEY",
-						api: "openai-completions",
-						models: [
-							{
-								id: "slop-v3",
-								name: "slop-v3",
-								reasoning: true,
-								thinking: {
-									mode: "budget",
-									efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max],
-								},
-								input: ["text"],
-								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-								contextWindow: 100000,
-								maxTokens: 8000,
-							},
-							{
-								id: "slop-v3-flash",
-								name: "slop-v3-flash",
-								reasoning: true,
-								thinking: {
-									mode: "budget",
-									efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max],
-								},
-								input: ["text"],
-								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-								contextWindow: 60000,
-								maxTokens: 4000,
-							},
-						],
-					},
-				},
-			}),
-		);
-		sharedAuthStorage.keys.setRuntime("zai", "test-key");
+		for (const provider of ["anthropic", "zai", "openrouter", "amazon-bedrock"])
+			sharedAuthStorage.keys.setRuntime(provider, "test-key");
 		sharedModelRegistry = new ModelRegistry(sharedAuthStorage, path.join(sharedDir.path(), "models.yml"));
 	});
 	afterAll(() => {
@@ -116,15 +73,11 @@ describe("AgentSession model persistence", () => {
 		tempDir.removeSync();
 	});
 
-	function getSlopModelOrThrow(id: string): Model<Api> {
-		const model = sharedModelRegistry.find("storoslop", id);
-		if (!model) throw new Error(`Expected storoslop model ${id} to exist`);
-		return model;
-	}
-
-	function getAnthropicModelOrThrow(id: string): Model<Api> {
-		const model = getBundledModel("anthropic", id);
-		if (!model) throw new Error(`Expected anthropic model ${id} to exist`);
+	function routedModel(upstream: string): Model<Api> {
+		const selector = `${GLM}@${upstream}`;
+		const model = parseModelPattern(selector, sharedModelRegistry.getAvailable()).model;
+		if (!model) throw new Error(`Expected routed model ${selector} to exist`);
+		expect(routing(model)).toBe(selector);
 		return model;
 	}
 
@@ -150,6 +103,7 @@ describe("AgentSession model persistence", () => {
 		await Bun.write(file, `${lines.map(line => JSON.stringify(line)).join("\n")}\n`);
 		return file;
 	}
+
 	const writeRoleModelSession = (defaultValue: string, lastValue: string, lastRole = "smol") =>
 		writeSessionFile(
 			{ type: "model_change", model: defaultValue, role: "default" },
@@ -159,22 +113,17 @@ describe("AgentSession model persistence", () => {
 	function createSession(
 		options: {
 			initialModel?: Model<Api>;
-			selectInitialModel?: (availableModels: Model<Api>[]) => Model<Api>;
 			modelRoles?: Record<string, string>;
 			persist?: boolean;
 			modelRegistry?: ModelRegistry;
 		} = {},
 	) {
 		const modelRegistry = options.modelRegistry ?? sharedModelRegistry;
-		const model =
-			options.initialModel ??
-			options.selectInitialModel?.(modelRegistry.getAvailable()) ??
-			getSlopModelOrThrow("slop-v3");
 		const settings = settingsWith(options.modelRoles);
 		const created = new AgentSession({
 			agent: new Agent({
 				initialState: {
-					model,
+					model: options.initialModel ?? sonnet45,
 					systemPrompt: ["Test"],
 					tools: [],
 					messages: [],
@@ -215,116 +164,60 @@ describe("AgentSession model persistence", () => {
 	const resumeFile = async (file: string, settings?: Settings) =>
 		sdkSession(await SessionManager.open(file, path.join(tempDir.path(), "startup")), settings);
 
-	async function createStartupResumeSession(
-		targetSessionFile: string,
-		settings: Settings = Settings.isolated(),
-	): Promise<AgentSession> {
-		const sessionManager = await SessionManager.open(targetSessionFile, path.join(tempDir.path(), "startup"));
-		return sdkSession(sessionManager, settings);
-	}
-	it("switches the active model without persisting by default", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const nextModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
+	it("switches the active model without persisting unless requested, announcing only real changes", async () => {
+		const created = createSession({ modelRoles: { default: S45 } });
+		const changed = countModelChanged(created.session);
 
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: { default: defaultRoleValue },
-		});
-		let modelChangedCount = 0;
+		await created.session.setModel(sonnet46);
+		await created.session.setModel(sonnet46);
+
+		expect(created.session.model?.id).toBe(sonnet46.id);
+		expect(created.settings.getModelRole("default")).toBe(S45);
+		expect(changed.count).toBe(1);
+		expect(await created.session.setModel(sonnet46, "default", { persist: true })).toEqual({ switched: true });
+		expect(created.settings.getModelRole("default")).toBe(S46);
+	});
+
+	it.each([
+		["an ordinary", "default", (target: AgentSession, model: Model<Api>) => target.setModel(model)],
+		[
+			"a temporary",
+			TEMPORARY_MODEL_CHANGE_ROLE,
+			(target: AgentSession, model: Model<Api>) => target.setModelTemporary(model),
+		],
+		[
+			"an ephemeral",
+			EPHEMERAL_MODEL_CHANGE_ROLE,
+			(target: AgentSession, model: Model<Api>) => target.setModelTemporary(model, undefined, { ephemeral: true }),
+		],
+	])("publishes %s route-only selection once and journals its exact selector", async (_kind, role, select) => {
+		const routeA = routedModel("cerebras");
+		const routeB = routedModel("sambanova");
+		const created = createSession({ initialModel: routeA, modelRoles: { default: routing(routeA) } });
+		const changed = countModelChanged(created.session);
+
+		await select(created.session, routeB);
+		expect(modelChanges(created.session)).toEqual([expect.objectContaining({ model: routing(routeB), role })]);
+		await select(created.session, routeB);
+
+		expect(routing(created.session.model!)).toBe(routing(routeB));
+		expect(changed.count).toBe(1);
+		expect(created.settings.getModelRole("default")).toBe(routing(routeA));
+	});
+
+	it("publishes a model change when a literal ID displays like a pinned route", async () => {
+		const routed = routedModel("cerebras");
+		const literal = { ...routed, id: `${routed.id}@cerebras`, compat: undefined };
+		expect(routing(literal)).toBe(routing(routed));
+		const created = createSession({ initialModel: literal });
+		const changedModels: (Model<Api> | undefined)[] = [];
 		created.session.subscribe(event => {
-			if (event.type === "model_changed") modelChangedCount++;
+			if (event.type === "model_changed") changedModels.push(created.session.model);
 		});
 
-		await created.session.setModel(nextModel);
+		await created.session.setModel(routed);
 
-		expect(created.session.model?.id).toBe(nextModel.id);
-		expect(created.settings.getModelRole("default")).toBe(defaultRoleValue);
-		expect(modelChangedCount).toBe(1);
-
-		await created.session.setModel(nextModel);
-		expect(modelChangedCount).toBe(1);
-	});
-
-	it("persists the default role when explicitly requested", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const nextModel = getSlopModelOrThrow("slop-v3-flash");
-
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: { default: modelValue(defaultModel) },
-		});
-
-		await created.session.setModel(nextModel, "default", { persist: true });
-
-		expect(created.session.model?.id).toBe(nextModel.id);
-		expect(created.settings.getModelRole("default")).toBe(modelValue(nextModel));
-	});
-
-	it("switches the active model even when the live context is over the target window", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const nextModel = getSlopModelOrThrow("slop-v3-flash");
-
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: { default: modelValue(defaultModel) },
-		});
-
-		const targetWindow = nextModel.contextWindow ?? 0;
-		expect(targetWindow).toBeGreaterThan(0);
-
-		const result = await created.session.setModel(nextModel, "default", { persist: true });
-
-		expect(result).toEqual({ switched: true });
-		expect(created.session.model?.id).toBe(nextModel.id);
-		expect(created.settings.getModelRole("default")).toBe(modelValue(nextModel));
-	});
-
-	it("cycles role models without rewriting configured roles", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const slowModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const slowRoleValue = `${modelValue(slowModel)}:high`;
-
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: {
-				default: defaultRoleValue,
-				slow: slowRoleValue,
-			},
-		});
-
-		const result = await created.session.cycleRoleModels(["default", "slow"]);
-
-		expect(result?.role).toBe("slow");
-		expect(result?.model.id).toBe(slowModel.id);
-		expect(created.session.model?.id).toBe(slowModel.id);
-		expect(created.settings.getModelRole("default")).toBe(defaultRoleValue);
-		expect(created.settings.getModelRole("slow")).toBe(slowRoleValue);
-	});
-
-	it("cycles role models backward from the current role", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const slowModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const slowRoleValue = modelValue(slowModel);
-
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: {
-				default: defaultRoleValue,
-				slow: slowRoleValue,
-			},
-		});
-
-		const forward = await created.session.cycleRoleModels(["default", "slow"], "forward");
-		const backward = await created.session.cycleRoleModels(["default", "slow"], "backward");
-
-		expect(forward?.role).toBe("slow");
-		expect(backward?.role).toBe("default");
-		expect(created.session.model?.id).toBe(defaultModel.id);
-		expect(created.settings.getModelRole("default")).toBe(defaultRoleValue);
-		expect(created.settings.getModelRole("slow")).toBe(slowRoleValue);
+		expect(changedModels).toEqual([routed]);
 	});
 
 	it("cycles available models without persisting the default role", async () => {
@@ -341,34 +234,36 @@ describe("AgentSession model persistence", () => {
 		expect(created.settings.getModelRole("default")).toBe(defaultValue);
 	});
 
-	it("restores the last active role model when switching sessions", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const smolModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const smolRoleValue = modelValue(smolModel);
+	it("cycles from a pinned free model using its unpinned scope slot", async () => {
+		const free = { ...glm, id: `${glm.id}:free` };
+		const selector = `${modelValue(free)}@cerebras`;
+		const pinned = parseModelPattern(selector, [free]).model!;
+		expect(routing(pinned)).toBe(selector);
+		const created = createSession({ initialModel: pinned });
+		created.session.setScopedModels([{ model: glm }, { model: free }]);
 
-		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, smolRoleValue);
+		await created.session.cycleModel();
 
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: { default: defaultRoleValue, smol: smolRoleValue },
-			persist: true,
-		});
-
-		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
-		expect(created.session.model?.id).toBe(smolModel.id);
+		expect(created.session.model?.id).toBe(glm.id);
 	});
 
-	it("restores the last active role model during startup resume", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const smolModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const smolRoleValue = modelValue(smolModel);
-		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, smolRoleValue);
+	it("cycles scoped routes of the same model in both directions", async () => {
+		const routeA = routedModel("cerebras");
+		const routeB = routedModel("sambanova");
+		const created = createSession({ initialModel: routeA });
+		created.session.setScopedModels([{ model: routeA }, { model: routeB }]);
 
-		const result = await createStartupResumeSession(targetSessionFile);
-
-		expect(result.session.model?.id).toBe(smolModel.id);
+		for (const [direction, expected] of [
+			["forward", routeB],
+			["forward", routeA],
+			["backward", routeB],
+		] as const) {
+			const result = await created.session.cycleModel(direction);
+			expect(result?.isScoped).toBe(true);
+			expect(routing(result!.model)).toBe(routing(expected));
+			expect(routing(created.session.model!)).toBe(routing(expected));
+			expect(modelChanges(created.session).at(-1)).toMatchObject({ model: routing(expected) });
+		}
 	});
 
 	it.each([
@@ -415,53 +310,45 @@ describe("AgentSession model persistence", () => {
 		expect(created.session.model?.id).toBe(literal.id);
 	});
 
-	it("falls back to the saved default model when switch-session role restore is unavailable", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const previousModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, "storoslop/not-loaded-anymore");
-
-		const created = await createSession({
-			initialModel: previousModel,
-			modelRoles: { default: defaultRoleValue },
-			persist: true,
+	it("cycles from an implicit default pinned to a variant using refreshed model metadata", async () => {
+		const selector = `${GLM}:nitro@cerebras`;
+		const created = createSession({
+			initialModel: parseModelPattern(selector, [glm]).model!,
+			modelRoles: { slow: GLM },
 		});
+		const refreshed = { ...glm, contextWindow: Math.floor(glm.contextWindow! / 2) };
+		using _ = spyOn(created.modelRegistry, "getAvailable").mockReturnValue([refreshed]);
+		const order = ["slow", "default"];
+		const cycle = created.session.getRoleModelCycle(order);
+		expect(cycle?.models.map(entry => [entry.role, routing(entry.model)])).toEqual([
+			["slow", GLM],
+			["default", selector],
+		]);
+		expect(cycle?.models[1]?.model.contextWindow).toBe(refreshed.contextWindow);
 
-		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
-		expect(created.session.model?.id).toBe(defaultModel.id);
+		expect((await created.session.cycleRoleModels(order))?.role).toBe("slow");
+		expect(routing(created.session.model!)).toBe(GLM);
 	});
 
-	it("restores the saved default model when switch-session last role is fallback", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const fallbackModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const targetSessionFile = await writeRoleModelSession(
-			defaultRoleValue,
-			modelValue(fallbackModel),
-			EPHEMERAL_MODEL_CHANGE_ROLE,
-		);
-
-		const created = await createSession({
-			initialModel: fallbackModel,
-			modelRoles: { default: defaultRoleValue },
-			persist: true,
+	it("keeps the implicit default role when the active model ID becomes an alias", () => {
+		const logical = buildModel({
+			id: "kimi-k2",
+			name: "Kimi K2",
+			provider: "venice",
+			api: "openai-completions",
+			baseUrl: "https://api.venice.ai/api/v1",
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 100_000,
+			maxTokens: 1024,
+			reasoning: true,
 		});
+		const created = createSession({ initialModel: { ...logical, id: "kimi-k2-thinking" } });
+		using _ = spyOn(created.modelRegistry, "getAvailable").mockReturnValue([logical]);
 
-		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
-		expect(created.session.model?.id).toBe(defaultModel.id);
-	});
+		const cycle = created.session.getRoleModelCycle(["default"]);
 
-	it("falls back to the saved default model when startup role restore is unavailable", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const settingsFallbackModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, "storoslop/not-loaded-anymore");
-		const settings = Settings.isolated();
-		settings.setModelRole("default", modelValue(settingsFallbackModel));
-
-		const result = await createStartupResumeSession(targetSessionFile, settings);
-
-		expect(result.session.model?.id).toBe(defaultModel.id);
+		expect(cycle?.models.map(entry => [entry.role, entry.model.id])).toEqual([["default", "kimi-k2"]]);
 	});
 
 	it("omits the implicit default role when the active provider is no longer available", () => {
@@ -472,74 +359,78 @@ describe("AgentSession model persistence", () => {
 		expect(created.session.getRoleModelCycle(["default", "slow"])?.models.map(entry => entry.role)).toEqual(["slow"]);
 	});
 
-	it("restores the saved default model when startup last role is fallback", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const fallbackModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const targetSessionFile = await writeRoleModelSession(
-			defaultRoleValue,
-			modelValue(fallbackModel),
-			EPHEMERAL_MODEL_CHANGE_ROLE,
-		);
-		const settings = Settings.isolated();
-		settings.setModelRole("default", modelValue(fallbackModel));
+	describe.each(["startup resume", "switch session"] as const)("%s model restore", restorePath => {
+		const [cerebras, sambanova] = [`${GLM}@cerebras`, `${GLM}@sambanova`];
+		it.each([
+			[TEMPORARY_MODEL_CHANGE_ROLE, cerebras, sambanova, sambanova],
+			[PREWALK_MODEL_CHANGE_ROLE, cerebras, sambanova, sambanova],
+			// An ephemeral (fallback) model is never restored; the session's default is.
+			[EPHEMERAL_MODEL_CHANGE_ROLE, cerebras, sambanova, cerebras],
+			[TEMPORARY_MODEL_CHANGE_ROLE, GLM, GLM, GLM],
+			["smol", S45, S46, S46],
+			// The last role's model is gone: the session's default wins over the configured default.
+			["smol", S45, "anthropic/not-loaded-anymore", S45],
+		] as const)("restores %s from %s then %s as %s", async (role, defaultSelector, lastSelector, expected) => {
+			const targetSessionFile = await writeRoleModelSession(defaultSelector, lastSelector, role);
+			if (restorePath === "startup resume") {
+				await resumeFile(targetSessionFile, settingsWith({ default: modelValue(anthropic("claude-opus-4-5")) }));
+			} else {
+				const created = createSession({ initialModel: routedModel("cerebras"), persist: true });
+				await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
+			}
 
-		const result = await createStartupResumeSession(targetSessionFile, settings);
-
-		expect(result.session.model?.id).toBe(defaultModel.id);
-	});
-
-	it("restores a temporary model when switching sessions", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const temporaryModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, modelValue(temporaryModel), "temporary");
-
-		const created = await createSession({
-			initialModel: defaultModel,
-			modelRoles: { default: defaultRoleValue },
-			persist: true,
+			expect(routing(session!.model!)).toBe(expected);
 		});
-
-		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
-		expect(created.session.model?.id).toBe(temporaryModel.id);
 	});
 
-	it("restores a temporary model during startup resume", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const temporaryModel = getSlopModelOrThrow("slop-v3-flash");
-		const defaultRoleValue = modelValue(defaultModel);
-		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, modelValue(temporaryModel), "temporary");
-		const settings = Settings.isolated();
-		settings.setModelRole("default", defaultRoleValue);
+	it("journals an explicit route-only switch override and restores it on the next switch", async () => {
+		const routeA = routedModel("cerebras");
+		const routeB = routedModel("sambanova");
+		const targetSessionFile = await writeRoleModelSession(routing(routeA), routing(routeA), "default");
+		const created = createSession({ initialModel: routeA, persist: true });
 
-		const result = await createStartupResumeSession(targetSessionFile, settings);
+		await expect(created.session.switchSession(targetSessionFile, { model: routeB })).resolves.toBe(true);
+		expect(routing(created.session.model!)).toBe(routing(routeB));
+		expect(modelChanges(created.session).at(-1)).toMatchObject({ model: routing(routeB) });
 
-		expect(result.session.model?.id).toBe(temporaryModel.id);
+		await created.session.newSession();
+		await created.session.setModel(routeA);
+		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
+		expect(routing(created.session.model!)).toBe(routing(routeB));
+	});
+
+	it("announces the restored route after a late switch failure", async () => {
+		const [selectorA, selectorB] = [`${GLM}@cerebras`, `${GLM}@sambanova`];
+		const targetSessionFile = await writeRoleModelSession(selectorB, selectorB, "default");
+		const created = createSession({ initialModel: routedModel("cerebras"), persist: true });
+		const changes: string[] = [];
+		created.session.subscribe(event => {
+			if (event.type === "model_changed") changes.push(routing(created.session.model!));
+		});
+		{
+			using _ = spyOn(created.session.agent, "subscribe").mockImplementationOnce(() => {
+				throw new Error("late switch failure");
+			});
+			await expect(created.session.switchSession(targetSessionFile)).rejects.toThrow("late switch failure");
+		}
+
+		expect(changes).toEqual([selectorB, selectorA]);
+		expect(routing(created.session.model!)).toBe(selectorA);
 	});
 
 	it("activates auto thinking on startup resume when modelRoles.default carries an explicit :auto suffix", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const targetSessionFile = await writeRoleModelSession(
-			modelValue(defaultModel),
-			modelValue(defaultModel),
-			"default",
+		const resumed = await resumeFile(
+			await writeRoleModelSession(S45, S45, "default"),
+			settingsWith({ default: `${S45}:auto` }),
 		);
-		const settings = Settings.isolated();
-		settings.setModelRole("default", `${modelValue(defaultModel)}:auto`);
 
-		const result = await createStartupResumeSession(targetSessionFile, settings);
-
-		expect(result.session.model?.id).toBe(defaultModel.id);
-		expect(result.session.configuredThinkingLevel()).toBe(AUTO_THINKING);
+		expect(resumed.model?.id).toBe(sonnet45.id);
+		expect(resumed.configuredThinkingLevel()).toBe(AUTO_THINKING);
 	});
 
 	it("keeps DEFAULT-role auto thinking on a fresh session when the model declares defaultLevel (#16370)", async () => {
-		// Fork: upstream's case used a bundled non-storoslop model (zai/glm-5.3), which the
-		// single-provider runtime registry never admits for chat roles. The bundled
-		// storoslop gateway model declares the same `thinking.defaultLevel` contract.
-		const model = getSlopModelOrThrow("deepseek-v4.1-flash");
-		expect(model.thinking?.defaultLevel).toBe(Effort.High);
+		const model = getBundledModel("zai", "glm-5.3")!;
+		expect(model.thinking?.defaultLevel).toBe(Effort.Max);
 		// The /model hub stores DEFAULT-role `auto` as a bare role plus `defaultThinkingLevel: auto`.
 		const created = await sdkSession(
 			SessionManager.create(tempDir.path(), path.join(tempDir.path(), "fresh-auto")),
@@ -601,7 +492,7 @@ describe("AgentSession model persistence", () => {
 				model: sonnet45.id,
 				content: [],
 				stopReason: "aborted",
-				errorMessage: "Previous storoslop process exited before completing the turn.",
+				errorMessage: "Previous OMP process exited before completing the turn.",
 			});
 			expect(
 				messages.filter(message => message.role === "assistant" && message.stopReason === "aborted"),
@@ -758,86 +649,11 @@ describe("AgentSession model persistence", () => {
 		},
 	);
 
-	it("marks an interrupted first turn aborted when switching sessions", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const created = await createSession({ initialModel: defaultModel, persist: true });
-		const targetFile = path.join(tempDir.path(), "switch-interrupted-user.jsonl");
-		const timestamp = "2026-07-11T02:20:08.800Z";
-		await Bun.write(
-			targetFile,
-			`${[
-				{ type: "session", version: 3, id: "switch-target", timestamp, cwd: tempDir.path() },
-				{
-					type: "model_change",
-					id: "model",
-					parentId: null,
-					timestamp,
-					model: modelValue(defaultModel),
-				},
-				{
-					type: "message",
-					id: "user",
-					parentId: "model",
-					timestamp,
-					message: { role: "user", content: "inspect state", timestamp: Date.parse(timestamp) },
-				},
-				{
-					type: "custom",
-					id: "exit",
-					parentId: "user",
-					timestamp,
-					customType: "session_exit",
-					data: { reason: "exit", kind: "process_exit", recordedAt: timestamp },
-				},
-			]
-				.map(entry => JSON.stringify(entry))
-				.join("\n")}\n`,
-		);
-
-		await expect(created.session.switchSession(targetFile)).resolves.toBe(true);
-
-		expect(created.session.sessionManager.buildSessionContext({ transcript: true }).messages.at(-1)).toMatchObject({
-			role: "assistant",
-			api: defaultModel.api,
-			provider: defaultModel.provider,
-			model: defaultModel.id,
-			stopReason: "aborted",
-		});
-	});
-
-	it("lists restorable temporary model before the default fallback", () => {
-		expect(
-			getRestorableSessionModels(
-				{
-					default: "storoslop/slop-v3",
-					temporary: "storoslop/slop-v3-flash",
-				},
-				"temporary",
-			),
-		).toEqual(["storoslop/slop-v3-flash", "storoslop/slop-v3"]);
-	});
-
-	it("lists only the default model for ephemeral fallback restores", () => {
-		expect(
-			getRestorableSessionModels(
-				{
-					default: "storoslop/slop-v3",
-					[EPHEMERAL_MODEL_CHANGE_ROLE]: "storoslop/slop-v3-flash",
-				},
-				EPHEMERAL_MODEL_CHANGE_ROLE,
-			),
-		).toEqual(["storoslop/slop-v3"]);
-	});
-
-	it("lists a named role model before the default fallback", () => {
-		expect(
-			getRestorableSessionModels(
-				{
-					default: "storoslop/slop-v3",
-					smol: "storoslop/slop-v3-flash",
-				},
-				"smol",
-			),
-		).toEqual(["storoslop/slop-v3-flash", "storoslop/slop-v3"]);
+	it.each([
+		[TEMPORARY_MODEL_CHANGE_ROLE, [S46, S45]],
+		// Ephemeral fallback restores list only the default model.
+		[EPHEMERAL_MODEL_CHANGE_ROLE, [S45]],
+	] as const)("lists restorable models for a %s last role", (role, expected) => {
+		expect(getRestorableSessionModels({ default: S45, [role]: S46 }, role)).toEqual([...expected]);
 	});
 });

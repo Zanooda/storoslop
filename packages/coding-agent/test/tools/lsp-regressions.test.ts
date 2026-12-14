@@ -527,7 +527,12 @@ describe("lsp regressions", () => {
 	});
 
 	it("uses a custom server languageId for disk and in-memory document opens", async () => {
-		const server = { command: process.execPath, fileTypes: [".gd"], languageId: "gdscript", rootMarkers: [".storoslop"] };
+		const server = {
+			command: process.execPath,
+			fileTypes: [".gd"],
+			languageId: "gdscript",
+			rootMarkers: [".storoslop"],
+		};
 		await Bun.write(path.join(cwd, ".storoslop", "lsp.json"), JSON.stringify({ servers: { "fake-gd": server } }));
 		const filePath = path.join(cwd, "foo.gd");
 		const unsavedPath = path.join(cwd, "unsaved.gd");

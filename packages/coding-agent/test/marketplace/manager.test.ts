@@ -596,7 +596,11 @@ describe("MarketplaceManager", () => {
 	it("keeps same-name local runtime links visible to PluginManager", async () => {
 		await installHelloIn("user");
 		const localPlugin = path.join(root, "local-dev-plugin");
-		put(path.join(localPlugin, "package.json"), { name: "hello-plugin", version: "9.9.9", storoslop: { tools: "tools" } });
+		put(path.join(localPlugin, "package.json"), {
+			name: "hello-plugin",
+			version: "9.9.9",
+			omp: { tools: "tools" },
+		});
 		fs.mkdirSync(path.join(localPlugin, "tools"));
 		const link = path.join(root, "node_modules", "hello-plugin");
 		fs.rmSync(link, { recursive: true, force: true });

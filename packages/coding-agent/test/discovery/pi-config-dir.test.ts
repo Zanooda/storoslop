@@ -18,7 +18,11 @@ describe("getConfigDirs user base", () => {
 	const agentDir = path.resolve(os.tmpdir(), "storoslop-custom-agent-dir");
 
 	test.each<[Record<string, string>, string, string]>([
-		[{ PI_CONFIG_DIR: ".config/storoslop" }, "commands", path.resolve(os.homedir(), ".config/storoslop", "agent", "commands")],
+		[
+			{ PI_CONFIG_DIR: ".config/storoslop" },
+			"commands",
+			path.resolve(os.homedir(), ".config/storoslop", "agent", "commands"),
+		],
 		// #18684: `storoslop agents unpack` writes to $PI_CODING_AGENT_DIR/agents; discovery must read there too.
 		[{ PI_CODING_AGENT_DIR: agentDir }, "agents", path.join(agentDir, "agents")],
 	])("env %p puts the %s user dir at %s", (env, subdir, expected) => {

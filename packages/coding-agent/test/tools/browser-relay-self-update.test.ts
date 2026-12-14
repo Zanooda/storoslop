@@ -265,23 +265,18 @@ describe("relay extension self-update decisions", () => {
 
 	it("reloads once per old version even if the same service worker reconnects", async () => {
 		const { bridge, calls, finish } = bridgeWithUpdater();
-		hello(bridge, new FakeExtSocket());
-		await finish(true);
-		const again = new FakeExtSocket();
-		hello(bridge, again);
-		await finish(true);
-		expect(again.reloads).toBe(0);
-		bridge.extClosed(again);
-		const newer = new FakeExtSocket();
-		hello(bridge, newer, { ompVersion: "0.9.1" });
-		await finish(true);
-		expect(newer.reloads).toBe(1);
-		const back = new FakeExtSocket();
-		hello(bridge, back);
-		await finish(true);
-		expect(back.reloads).toBe(0);
-		expect(calls).toHaveLength(2);
-		expect(bridge.ready).toBe(true);
+		for (const [ompVersion, count] of [
+			[OLD, 1],
+			[OLD, 0],
+			["0.9.1", 1],
+			[OLD, 0],
+		] as const) {
+			const socket = hello(bridge, { ompVersion });
+			await finish(true);
+			expect(socket.reloads).toBe(count);
+			bridge.extClosed(socket);
+		}
+		expect(calls).toEqual([EXTENSION_ID, EXTENSION_ID]);
 	});
 });
 
@@ -347,11 +342,11 @@ it("normalizes the Windows drive letter when hashing the extension id", () => {
 	expect(extensionIdForPath("c:\\Users\\me\\ext", "win32")).toBe(extensionIdForPath("C:\\Users\\me\\ext", "win32"));
 });
 
-describe("writing the storoslop extension", () => {
+describe("writing the omp extension", () => {
 	let home: TempDir;
 
 	beforeEach(async () => {
-		home = await TempDir.create("storoslop-relay-self-update-");
+		home = await TempDir.create("omp-relay-self-update-");
 	});
 
 	afterEach(async () => {
@@ -402,7 +397,7 @@ describe("writing the storoslop extension", () => {
 
 	it("repairs a corrupted nested icon even when the installed version matches", async () => {
 		const dir = home.join("extension");
-		const icon = home.join("extension/icons/storoslop-32.png");
+		const icon = home.join("extension/icons/omp-32.png");
 		await writeRelayExtension(dir, VERSION);
 		const original = await Bun.file(icon).bytes();
 		await Bun.write(icon, original.with(0, 0));

@@ -1,72 +1,23 @@
-import { afterEach, beforeAll, describe, expect, it, vi, afterAll } from "bun:test";
-import * as path from "node:path";
+import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { Agent, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { Effort } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import {
-	ModelRegistry,
-	allowUnrestrictedChatProvidersForTest,
-	resetChatProviderRestrictionForTest,
-} from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { AUTO_THINKING, toReasoningEffort } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
-// Fork: `getAvailable()` surfaces only storoslop models, so the advisor role is
-// pointed at a models.yml-configured fork model. Its thinking efforts mirror the
-// upstream fixture's model (minimal…max) so the levels asserted below clamp the
-// same way. The primary agent keeps the bundled anthropic fixture untouched.
-const ADVISOR_MODEL = "slop-v3";
-const FALLBACK_ADVISOR_MODEL = "slop-v3-flash";
-
-// `auto` is a session-level selector: the per-turn difficulty classifier runs
-// for the primary turn only, and `concreteThinkingLevel` erases `auto` when the
-// advisor descriptor is built. An advisor configured with `:auto` therefore used
-// to collapse to the hardcoded `medium` fallback and stay there for the whole
-// session. It now tracks the effort the primary turn is running at, whether the
-// primary is on `auto` or pinned.
 describe("advisor auto thinking level", () => {
-	beforeAll(allowUnrestrictedChatProvidersForTest);
-	afterAll(resetChatProviderRestrictionForTest);
-	let authStorage: AuthStorage;
 	let modelRegistry: ModelRegistry;
 	const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
 
-	beforeAll(async () => {
-		authStorage = createInMemoryAuthStorage();
-		authStorage.keys.setRuntime("anthropic", "test-key");
-		authStorage.keys.setRuntime("google", "test-key");
-		const modelsDir = TempDir.createSync("@pi-advisor-auto-thinking-");
-		await Bun.write(
-			path.join(modelsDir.path(), "models.yml"),
-			JSON.stringify({
-				providers: {
-					storoslop: {
-						baseUrl: "http://slop.storo.cloud/v1",
-						apiKey: "TEST_KEY",
-						api: "openai-completions",
-						models: [ADVISOR_MODEL, FALLBACK_ADVISOR_MODEL].map(id => ({
-							id,
-							name: id,
-							reasoning: true,
-							thinking: {
-								mode: "budget",
-								efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max],
-							},
-							input: ["text"],
-							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-							contextWindow: 100_000,
-							maxTokens: 8_000,
-						})),
-					},
-				},
-			}),
-		);
-		modelRegistry = new ModelRegistry(authStorage, path.join(modelsDir.path(), "models.yml"));
+	beforeAll(() => {
+		const authStorage = createInMemoryAuthStorage();
+		for (const provider of ["anthropic", "google"]) authStorage.keys.setRuntime(provider, "test-key");
+		modelRegistry = new ModelRegistry(authStorage);
 	});
 
 	let session: AgentSession | undefined;
@@ -87,7 +38,7 @@ describe("advisor auto thinking level", () => {
 			...(streamFn ? { streamFn } : {}),
 		});
 		const settings = Settings.isolated({ "compaction.enabled": false, ...settingsOverrides });
-		settings.setModelRole("advisor", `storoslop/${ADVISOR_MODEL}:${AUTO_THINKING}`);
+		settings.setModelRole("advisor", `${model.provider}/${model.id}:${AUTO_THINKING}`);
 		session = new AgentSession({
 			agent,
 			sessionManager: SessionManager.inMemory(),
@@ -143,7 +94,7 @@ describe("advisor auto thinking level", () => {
 		},
 	);
 
-	function retryingAdvisor(chain: string, policy?: "never" | "cooldown-expiry", failModelId = model.id) {
+	function retryingAdvisor(chain: string, policy?: "never" | "cooldown-expiry") {
 		const primary = createMockModel({ handler: { content: ["primary complete"] } });
 		const mock = createMockModel();
 		const wire: string[] = [];
@@ -158,7 +109,7 @@ describe("advisor auto thinking level", () => {
 			},
 			(m, context, options) => {
 				wire.push(`${m.id}:${options?.reasoning}`);
-				if (m.id === failModelId && !failed) {
+				if (m.id === model.id && !failed) {
 					failed = true;
 					mock.push({
 						throw: "Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 60s.",
@@ -178,27 +129,17 @@ describe("advisor auto thinking level", () => {
 	}
 
 	it("retunes an auto advisor after returning from a fixed fallback", async () => {
-		const { s, wire, fellBack } = retryingAdvisor(
-			`storoslop/${FALLBACK_ADVISOR_MODEL}:minimal`,
-			undefined,
-			ADVISOR_MODEL,
-		);
+		const { s, wire, fellBack } = retryingAdvisor("google/gemini-2.5-flash:minimal");
 		const advisor = enable(s, Effort.Low);
-		const review = async (prompt: string) => {
-			await s.agent.prompt(prompt);
-			expect(await s.waitForAdvisorCatchup(5000)).toBe(true);
-			return wire.at(-1);
-		};
-		await s.agent.prompt("quota fails over to the fallback");
+		await s.agent.prompt("quota failover");
 		await fellBack;
-		expect(wire).toEqual([`${ADVISOR_MODEL}:${Effort.Low}`, `${FALLBACK_ADVISOR_MODEL}:minimal`]);
+		expect(wire).toEqual([`${model.id}:low`, "gemini-2.5-flash:minimal"]);
 		s.setThinkingLevel(Effort.High);
-		expect(await review("primary now high")).toBe(`${FALLBACK_ADVISOR_MODEL}:minimal`);
-
-		// Cooldown over: the very review that restores the main model already
-		// runs at the primary's current level, not the pre-fallback `low`.
+		await review(s);
+		expect(wire.at(-1)).toBe("gemini-2.5-flash:minimal");
 		vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
-		expect(await review("cooldown expired")).toBe(`${ADVISOR_MODEL}:${Effort.High}`);
+		await review(s, "cooldown expired");
+		expect(wire.at(-1)).toBe(`${model.id}:high`);
 		expect(s.getAdvisorAgent()).toBe(advisor);
 	});
 
@@ -207,9 +148,6 @@ describe("advisor auto thinking level", () => {
 		{ name: "retunes during cooldown and restores fixed effort", unverified: false, revertPolicy: "cooldown-expiry" },
 		{ name: "follows the primary while thinking is unverified", unverified: true, revertPolicy: "never" },
 	] as const) {
-		// Fork: extension `registerProvider` providers are runner-kind surfaces only —
-		// the single-provider registry never surfaces their CHAT models, so an advisor
-		// role cannot resolve one. Upstream contract kept as a skip.
 		it(`a fixed-effort advisor on an :auto fallback ${name}`, async () => {
 			const provider = "meta";
 			modelRegistry.registerProvider(provider, {

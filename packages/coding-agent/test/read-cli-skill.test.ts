@@ -36,7 +36,10 @@ describe("storoslop read skill resources", () => {
 	it("reads extension skills configured outside .storoslop", async () => {
 		await withReadProject(async ({ projectDir, read }) => {
 			await writeSkill(path.join(projectDir, "ext-pkg", "skills"), "ext-skill");
-			await Bun.write(path.join(projectDir, ".storoslop", "settings.json"), JSON.stringify({ extensions: ["./ext-pkg"] }));
+			await Bun.write(
+				path.join(projectDir, ".storoslop", "settings.json"),
+				JSON.stringify({ extensions: ["./ext-pkg"] }),
+			);
 			const { exitCode, output, error } = await read("skill://ext-skill");
 			expect(exitCode).toBe(0);
 			expect(output).toContain("# ext-skill");

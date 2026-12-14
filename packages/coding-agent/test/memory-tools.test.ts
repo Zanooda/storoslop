@@ -300,7 +300,7 @@ describe("Hindsight memory tools", () => {
 		const retainSpy = vi.spyOn(HindsightApi.prototype, "retain").mockResolvedValue({} as never);
 		const state = registerState({
 			retainTags: ["project:pi"],
-			config: { conversationTags: ["source:chat", "harness:storoslop"] },
+			config: { conversationTags: ["source:chat", "harness:omp"] },
 		});
 
 		const result = await retain(hindsightSession(), [
@@ -373,26 +373,18 @@ describe("Hindsight memory tools", () => {
 	});
 
 	it("sends global and project items in one untagged request when the scope has no project tags", async () => {
-		const settings = Settings.isolated({ "memory.backend": "hindsight" });
-		const client = new HindsightApi({ baseUrl: "http://localhost:8888" });
-		const retainBatchSpy = vi.spyOn(HindsightApi.prototype, "retainBatch").mockResolvedValue({} as never);
-		vi.spyOn(HindsightApi.prototype, "createBank").mockResolvedValue({} as never);
-		registerState(client, settings, { config: { scoping: "global", globalScope: true } });
+		const { requests } = spyRetainBatch();
+		const state = registerState({ config: { scoping: "global", globalScope: true } });
 
-		await MemoryRetainTool.createIf(makeSession(settings))!.execute("call-global-mode", {
-			items: [{ content: "shared fact" }, { content: "explicitly global fact", scope: "global" }],
-		});
-		await registeredState?.flushRetainQueue();
+		await retain(hindsightSession(), [{ content: "shared fact" }, { content: "global fact", scope: "global" }]);
+		await state.flushRetainQueue();
 
-		expect(retainBatchSpy).toHaveBeenCalledTimes(1);
 		// Queue order follows the item list; assert membership, not incidental ordering.
-		expect(
-			retainBatchSpy.mock.calls[0][1]
-				.map(item => ({ content: item.content, tags: item.tags }))
-				.sort((a, b) => a.content.localeCompare(b.content)),
-		).toEqual([
-			{ content: "explicitly global fact", tags: undefined },
-			{ content: "shared fact", tags: undefined },
+		expect(requests().map(request => [...request].sort((a, b) => a.content.localeCompare(b.content)))).toEqual([
+			[
+				{ content: "global fact", tags: undefined },
+				{ content: "shared fact", tags: undefined },
+			],
 		]);
 	});
 

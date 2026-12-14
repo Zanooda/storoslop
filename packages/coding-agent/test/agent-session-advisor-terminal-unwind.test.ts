@@ -3,31 +3,31 @@ import {
 	allowUnrestrictedChatProvidersForTest,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { afterEach, expect, it, beforeAll, afterAll } from "bun:test";
+import { afterEach, afterAll, beforeAll, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentMessage, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import { createMockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-
+import { Agent } from "@oh-my-pi/pi-agent-core";
+import { createMockModel, type MockModelOptions, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { convertToLlm, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { createTestRegistry, disposeTestSessions, onDispose, sonnet } from "./helpers/t-agent-session-7";
 
 beforeAll(allowUnrestrictedChatProvidersForTest);
 afterAll(resetChatProviderRestrictionForTest);
-beforeAll(allowUnrestrictedChatProvidersForTest);
-afterAll(resetChatProviderRestrictionForTest);
+afterEach(disposeTestSessions);
 
-const boundaryToolSchema = type({});
-type BoundaryTool = AgentTool<typeof boundaryToolSchema, undefined>;
-
-function textResponse(text: string): MockResponse {
-	return { content: [text], stopReason: "stop" };
-}
-
-function toolResponse(id: string, name: string, args: Record<string, unknown> = {}): MockResponse {
-	return { content: [{ type: "toolCall", id, name, arguments: args }], stopReason: "toolUse" };
+/** A provider call that parks until `release()`, then answers `response`; `reached` resolves once it parks. */
+function hold(response: MockResponse) {
+	const reached = Promise.withResolvers<void>();
+	const gate = Promise.withResolvers<void>();
+	onDispose(() => gate.resolve());
+	const respond = async () => {
+		reached.resolve();
+		await gate.promise;
+		return response;
+	};
+	return { reached: reached.promise, release: () => gate.resolve(), respond };
 }
 
 interface AdvisorSessionOptions {

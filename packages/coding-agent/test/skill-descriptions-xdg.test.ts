@@ -453,9 +453,13 @@ function modelFixture(authStorages: AuthStorage[], modelRoles: Record<string, st
 	authStorages.push(authStorage);
 	authStorage.keys.setRuntime("anthropic", "test-key");
 	const settings = Settings.isolated({ modelRoles });
-	const registry = new ModelRegistry(authStorage, path.join(os.tmpdir(), `storoslop-skill-models-${Snowflake.next()}.yml`), {
-		settings,
-	});
+	const registry = new ModelRegistry(
+		authStorage,
+		path.join(os.tmpdir(), `storoslop-skill-models-${Snowflake.next()}.yml`),
+		{
+			settings,
+		},
+	);
 	return { registry, settings };
 }
 

@@ -132,7 +132,9 @@ describe("getTestTempDir", () => {
 				[undefined, "alice"],
 			] as const) {
 				Object.defineProperty(process, "getuid", { value: getuid, configurable: true, writable: true });
-				expect(getTestTempDir("storoslop-test-logs")).toBe(path.join("/tmp/shared", `storoslop-test-logs-${suffix}`));
+				expect(getTestTempDir("storoslop-test-logs")).toBe(
+					path.join("/tmp/shared", `storoslop-test-logs-${suffix}`),
+				);
 			}
 		} finally {
 			if (originalGetuid) {

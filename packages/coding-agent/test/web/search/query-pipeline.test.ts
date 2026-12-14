@@ -5,11 +5,7 @@
  * directives even when nothing is left, and relaxing any other dimension
  * that would eliminate every result.
  */
-import { afterEach, describe, expect, it, vi, beforeAll, afterAll } from "bun:test";
-import {
-	enforceChatProviderRestrictionForTest,
-	resetChatProviderRestrictionForTest,
-} from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { afterEach, afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import type { AuthStorage } from "@oh-my-pi/pi-ai";
 import {
 	ModelRegistry,
@@ -134,11 +130,11 @@ describe("web search directive pipeline", () => {
 			"brave",
 		],
 		["keeps the role's engine for queries that are not X-only", "tern site:x.com site:github.com", "brave"],
-	])("%s", async (_caseName, query, expectedProvider) => {
+	])("%s", async (_name, query, expected) => {
 		// Fork: the single-provider registry scopes `getAvailable` to the `web`
 		// and `storoslop` providers, so `xaiModelChain` resolves no xAI models and
 		// `preferXAI` cannot promote one — X-only queries keep the role's engine.
-		const context = await stubRoleProvider("brave", async () => ({ provider: "brave", sources: SOURCES }));
+		const context = await roleChain(answering("brave"));
 		context.authStorage.keys.setRuntime("xai", "test-xai-key");
 		vi.spyOn(provider, "getGroundedSearchProvider").mockResolvedValue(
 			answering("xai", [{ title: "Post", url: "https://x.com/jack/status/20" }]),

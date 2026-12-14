@@ -33,7 +33,7 @@ function createExtensionSkill(packageDir: string, skillName: string): void {
 	writeSkill(path.join(packageDir, "skills", skillName), skillName);
 	fs.writeFileSync(
 		path.join(packageDir, "package.json"),
-		JSON.stringify({ name: path.basename(packageDir), storoslop: { extensions: ["./extension.ts"] } }),
+		JSON.stringify({ name: path.basename(packageDir), omp: { extensions: ["./extension.ts"] } }),
 	);
 	fs.writeFileSync(path.join(packageDir, "extension.ts"), "export default function extension() {}\n");
 }
@@ -164,13 +164,7 @@ describe("createAgentSession skills option", () => {
 	it("SDK invocation root scope isolates disabled discovery and merges normal discovery", async () => {
 		const explicitPackage = path.join(tempDir, "sdk-explicit-extension");
 		const settingsPackage = path.join(tempDir, "sdk-settings-extension");
-		const installedPackage = path.join(
-			tempHomeDir,
-			".storoslop",
-			"plugins",
-			"node_modules",
-			"sdk-installed-extension",
-		);
+		const pluginsDir = path.join(tempHomeDir, ".storoslop", "plugins");
 		createExtensionSkill(explicitPackage, "sdk-explicit-skill");
 		createExtensionSkill(settingsPackage, "sdk-settings-skill");
 		createExtensionSkill(path.join(pluginsDir, "node_modules", "sdk-installed-extension"), "sdk-installed-skill");

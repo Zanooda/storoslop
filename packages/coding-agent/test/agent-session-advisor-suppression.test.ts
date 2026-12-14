@@ -1,8 +1,3 @@
-import {
-	ModelRegistry,
-	allowUnrestrictedChatProvidersForTest,
-	resetChatProviderRestrictionForTest,
-} from "@oh-my-pi/pi-coding-agent/config/model-registry";
 /**
  * Contract: after a deliberate user interrupt the advisor must not auto-resume
  * the run, but its concerns must survive as visible, persisted transcript cards
@@ -14,7 +9,11 @@ import { type } from "@oh-my-pi/omptype";
 import { Agent, type AgentMessage, type AgentTool, type AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { createMockModel, type MockModelOptions, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-
+import {
+	ModelRegistry,
+	allowUnrestrictedChatProvidersForTest,
+	resetChatProviderRestrictionForTest,
+} from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
@@ -22,20 +21,6 @@ import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { Snowflake, TempDir } from "@oh-my-pi/pi-utils";
 import { fixedAdvisorTools } from "./helpers/agent-session-setup";
-
-beforeAll(allowUnrestrictedChatProvidersForTest);
-afterAll(resetChatProviderRestrictionForTest);
-
-interface MockYieldDetails {
-	status: "success";
-	data?: unknown;
-	type?: string | string[];
-}
-
-const mockYieldParameters = type({
-	data: "unknown",
-	"type?": "unknown",
-});
 
 const ADVISOR_TYPE = "advisor";
 const BACKGROUND_TYPE = "test-background";
@@ -50,6 +35,80 @@ interface AdvisorTestExtensionRunner {
 	emit(event: { type: string; message?: AgentMessage }): Promise<void>;
 	emitSessionStop?(): Promise<undefined>;
 }
+
+interface SessionOptions {
+	mock?: MockModelOptions;
+	advisor?: MockModelOptions;
+	tools?: AgentTool[];
+	advisorTools?: AgentTool[];
+	/** Hands the advisor's tools their loop call context. */
+	advisorToolContext?: boolean;
+	settings?: Record<string, unknown>;
+	extensionRunner?: AdvisorTestExtensionRunner;
+}
+
+const yieldParameters = type({ data: "unknown" });
+const yieldTool: AgentTool<typeof yieldParameters> = {
+	name: "yield",
+	label: "Yield",
+	description: "Mock yield tool",
+	parameters: yieldParameters,
+	execute: async (_toolCallId, params) => ({
+		content: [{ type: "text", text: "Result submitted." }],
+		details: { status: "success", data: params.data },
+	}),
+};
+
+function yieldResponse(data: unknown): MockResponse {
+	return {
+		content: [{ type: "toolCall", id: `call_yield_${Snowflake.next()}`, name: "yield", arguments: { data } }],
+		stopReason: "toolUse",
+	};
+}
+
+function adviseCall(note: string, severity: Severity) {
+	return { type: "toolCall" as const, name: "advise", arguments: { note, severity } };
+}
+
+function advisorCard(content: string) {
+	return {
+		customType: ADVISOR_TYPE,
+		content,
+		display: true,
+		attribution: "agent" as const,
+		details: { notes: [{ note: content, severity: "concern" as const }] },
+	};
+}
+
+function isAdvisorCard(message: AgentMessage): message is AgentMessage & { role: "custom"; content: string } {
+	return message.role === "custom" && "customType" in message && message.customType === ADVISOR_TYPE;
+}
+
+function customMessages(session: AgentSession, customType: string): AgentMessage[] {
+	return session.agent.state.messages.filter(
+		m => m.role === "custom" && "customType" in m && m.customType === customType,
+	);
+}
+
+function userTexts(messages: readonly AgentMessage[]): string[] {
+	return messages.flatMap(message => {
+		if (message.role !== "user") return [];
+		if (typeof message.content === "string") return [message.content];
+		return message.content.flatMap(part => (part.type === "text" ? [part.text] : []));
+	});
+}
+
+function ircPing(session: AgentSession, id: string, body = "ping") {
+	return session.deliverIrcMessage({ id, from: "peer", to: "me", body, ts: Date.now() });
+}
+
+async function deliverBackground(session: AgentSession, text: string): Promise<void> {
+	await session.yieldQueue.enqueueWithReceipt(BACKGROUND_TYPE, text);
+	await session.waitForIdle();
+}
+
+beforeAll(allowUnrestrictedChatProvidersForTest);
+afterAll(resetChatProviderRestrictionForTest);
 
 describe.skip("AgentSession advisor auto-resume suppression", () => {
 	let tempDir: TempDir;

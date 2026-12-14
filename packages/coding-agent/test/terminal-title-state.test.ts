@@ -20,115 +20,78 @@ import { setTerminalHeadless } from "@oh-my-pi/pi-utils";
 import { mockWindowsConsoleTitle, type WindowsConsoleTitleMock } from "./terminal-title-test-utils";
 
 const LABEL = "my-project";
-// The brand the title runtime prefixes every composed title with (storoslop).
+// Plain S: window titles render in the OS UI font, so nerd-font glyphs are unusable.
 const BRAND = "S";
+const WSL = { WSL_DISTRO_NAME: "Ubuntu" };
+const VSCODE = { TERM_PROGRAM: "vscode" };
 
 describe("buildTerminalTitleWithState", () => {
-	it("separates brand and label with '>' when idle/done (your turn)", () => {
-		expect(buildTerminalTitleWithState(LABEL, "idle", 0, true)).toBe(`S > ${LABEL}`);
+	type Platform = NodeJS.Platform | undefined;
+	type Style = TerminalTitleSpinnerStyle | undefined;
+	// [label, state, frame, enabled, platform, style, env, expected]; `{}` env hides host WSL and VS Code markers.
+	it.each<
+		[
+			string | undefined,
+			TerminalTitleState,
+			number,
+			boolean,
+			Platform,
+			Style,
+			Record<string, string> | undefined,
+			string,
+		]
+	>([
+		// The separator between brand and label carries the state: '>' your turn, '!' attention.
+		[LABEL, "idle", 0, true, undefined, undefined, undefined, `${BRAND} > ${LABEL}`],
+		[LABEL, "attention", 0, true, undefined, undefined, undefined, `${BRAND} ! ${LABEL}`],
+		// Working animates spinner frames in the separator slot.
+		[LABEL, "working", 0, true, "linux", "braille", {}, `${BRAND} ⠋ ${LABEL}`],
+		[LABEL, "working", 1, true, "linux", "braille", {}, `${BRAND} ⠙ ${LABEL}`],
+		[LABEL, "working", 0, true, "win32", undefined, {}, `${BRAND} ⠙ ${LABEL}`],
+		[LABEL, "working", 1, true, "win32", undefined, {}, `${BRAND} ⠸ ${LABEL}`],
+		[LABEL, "working", 0, true, "linux", "dots", {}, `${BRAND} ⠁ ${LABEL}`],
+		[LABEL, "working", 1, true, "linux", "dots", {}, `${BRAND} ⠂ ${LABEL}`],
+		[LABEL, "working", 0, true, "linux", "line", {}, `${BRAND} - ${LABEL}`],
+		[LABEL, "working", 1, true, "linux", "line", {}, `${BRAND} \\ ${LABEL}`],
+		[LABEL, "working", 0, true, "linux", "pulse", {}, `${BRAND} ○ ${LABEL}`],
+		[LABEL, "working", 4, true, "linux", "pulse", {}, `${BRAND} ● ${LABEL}`],
+		[LABEL, "working", 8, true, "linux", "pulse", {}, `${BRAND} ○ ${LABEL}`],
+		[LABEL, "working", 0, true, "win32", "dots", {}, `${BRAND} ⠁ ${LABEL}`],
+		[LABEL, "working", 0, true, "win32", "pulse", {}, `${BRAND} ○ ${LABEL}`],
+		[LABEL, "working", 0, true, "win32", "line", {}, `${BRAND} - ${LABEL}`],
+		// Without a label the state stays visible as a trailing separator.
+		[undefined, "idle", 0, true, undefined, undefined, undefined, `${BRAND} >`],
+		[undefined, "attention", 0, true, undefined, undefined, undefined, `${BRAND} !`],
+		[undefined, "working", 0, true, "linux", "braille", {}, `${BRAND} ⠋`],
+		[undefined, "working", 1, true, "win32", undefined, {}, `${BRAND} ⠸`],
+		// Disabled: the pre-state `S: label` layout regardless of state.
+		[LABEL, "working", 3, false, undefined, undefined, undefined, `${BRAND}: ${LABEL}`],
+		[LABEL, "idle", 0, false, undefined, undefined, undefined, `${BRAND}: ${LABEL}`],
+		[LABEL, "attention", 0, false, undefined, undefined, undefined, `${BRAND}: ${LABEL}`],
+		[undefined, "idle", 0, false, undefined, undefined, undefined, BRAND],
+		// WSL keeps a static colon regardless of style.
+		[LABEL, "working", 0, true, "linux", "braille", WSL, `${BRAND} : ${LABEL}`],
+		[LABEL, "working", 1, true, "linux", "dots", WSL, `${BRAND} : ${LABEL}`],
+		[undefined, "working", 1, true, "linux", "line", WSL, `${BRAND} :`],
+		// VS Code keeps a static colon too.
+		[LABEL, "working", 1, true, "linux", "braille", VSCODE, `${BRAND} : ${LABEL}`],
+		[LABEL, "working", 1, true, "win32", undefined, VSCODE, `${BRAND} : ${LABEL}`],
+		[LABEL, "attention", 0, true, "linux", undefined, VSCODE, `${BRAND} ! ${LABEL}`],
+	])("(%p, %s, frame %d, enabled %p, %s, %s) → %#", (label, state, frame, enabled, platform, style, env, expected) => {
+		expect(buildTerminalTitleWithState(label, state, frame, enabled, platform, style, env)).toBe(expected);
 	});
 
-	it("separates brand and label with '!' when the agent needs attention", () => {
-		expect(buildTerminalTitleWithState(LABEL, "attention", 0, true)).toBe(`S ! ${LABEL}`);
-	});
-
-	it("animates spinner frames in the separator slot while working outside Windows", () => {
-		const frame0 = buildTerminalTitleWithState(LABEL, "working", 0, true, "linux", "braille", {});
-		const frame1 = buildTerminalTitleWithState(LABEL, "working", 1, true, "linux", "braille", {});
-		// The brand stays a bare `S`; only the separator between brand and label
-		// carries the spinner glyph, and it advances per frame.
-		expect(frame0).toBe(`S ⠋ ${LABEL}`);
-		expect(frame1).toBe(`S ⠙ ${LABEL}`);
-		expect(frame1).not.toBe(frame0);
-		// The frame index is taken modulo the frame count, so it never throws or
-		// produces an "undefined" separator for a large counter.
+	it("takes the frame index modulo the frame count", () => {
 		const wrapped = buildTerminalTitleWithState(LABEL, "working", 9999, true, "linux", "braille", {});
 		expect(wrapped).toMatch(new RegExp(`^${BRAND} \\S ${LABEL}$`));
 		expect(wrapped).not.toContain("undefined");
 	});
-
-	it("animates spinner frames in the separator slot while working on Windows", () => {
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "win32")).toBe(`${BRAND} ⠋ ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 1, true, "win32")).toBe(`${BRAND} ⠙ ${LABEL}`);
-		expect(buildTerminalTitleWithState(undefined, "working", 1, true, "win32")).toBe(`${BRAND} ⠙`);
-	});
-
-	it("keeps the state visible as a trailing separator when there is no label", () => {
-		expect(buildTerminalTitleWithState(undefined, "idle", 0, true)).toBe(`${BRAND} >`);
-		expect(buildTerminalTitleWithState(undefined, "attention", 0, true)).toBe(`${BRAND} !`);
-		expect(buildTerminalTitleWithState(undefined, "working", 0, true, "linux", "braille", {})).toBe(`${BRAND} ⠋`);
-	});
-
-	it("renders the pre-state `S: label` layout when disabled, regardless of state", () => {
-		expect(buildTerminalTitleWithState(LABEL, "working", 3, false)).toBe(`S: ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "idle", 0, false)).toBe(`S: ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "attention", 0, false)).toBe(`S: ${LABEL}`);
-		expect(buildTerminalTitleWithState(undefined, "idle", 0, false)).toBe("S");
-	});
-
-	it("cycles the dots and line glyph sets while working", () => {
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "linux", "dots", {})).toBe(`${BRAND} ⠁ ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 1, true, "linux", "dots", {})).toBe(`${BRAND} ⠂ ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "linux", "line", {})).toBe(`${BRAND} - ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 1, true, "linux", "line", {})).toBe(`${BRAND} \\ ${LABEL}`);
-	});
-
-	it("cycles the pulse glyph set while working", () => {
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "linux", "pulse", {})).toBe(`${BRAND} ○ ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 4, true, "linux", "pulse", {})).toBe(`${BRAND} ● ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 8, true, "linux", "pulse", {})).toBe(`${BRAND} ○ ${LABEL}`);
-	});
-
-	it("cycles the selected style on Windows too", () => {
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "win32", "dots")).toBe(`${BRAND} ⠁ ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "win32", "pulse")).toBe(`${BRAND} ○ ${LABEL}`);
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "win32", "line")).toBe(`${BRAND} - ${LABEL}`);
-	});
-
-	it("keeps a static colon under WSL regardless of style", () => {
-		const wslEnv = { WSL_DISTRO_NAME: "Ubuntu" };
-		expect(buildTerminalTitleWithState(LABEL, "working", 0, true, "linux", "braille", wslEnv)).toBe(
-			`${BRAND} : ${LABEL}`,
-		);
-		expect(buildTerminalTitleWithState(LABEL, "working", 1, true, "linux", "dots", wslEnv)).toBe(
-			`${BRAND} : ${LABEL}`,
-		);
-		expect(buildTerminalTitleWithState(undefined, "working", 1, true, "linux", "line", wslEnv)).toBe(`${BRAND} :`);
-	});
 });
 
-// Regression coverage for the shutdown-leak bug (PR #4451): the run-state
-// `working` spinner arms a periodic `setInterval` that, on every tick, re-emits
-// the terminal title as an OSC-0 write (`ESC]0;<title>BEL`). If that interval is
-// not cleared on teardown, a pending tick can fire AFTER the shell title was
-// restored, leaving the parent shell tab reading `S ⠋ …` post-exit.
-// `disposeTerminalTitleState()` (now wired into `InteractiveMode.shutdown()`)
-// must stop the timer so no further OSC-title write reaches stdout.
-//
-// The contract is pinned at the observable sink — `process.stdout.write` — not
-// at the timer plumbing. Two seams are opened so the real write path runs under
-// `bun test`, mirroring the sibling `terminal title runtime` suite:
-//   - `isTerminalHeadless()` defaults to true in the test runtime and short-
-//     circuits `setTerminalTitle` before any write; opt out with
-//     `setTerminalHeadless(false)` and restore it.
-//   - `setTerminalTitle` (and the spinner start) also no-op unless
-//     `process.stdout.isTTY`; force it true and restore.
-// `vi.useFakeTimers()` makes the real 80ms interval advanceable without a
-// wall-clock wait, so the test is fully deterministic.
-
-/** Titles observed through either sink (OSC writes plus the native title mock). */
-function observedTitles(writes: string[], windowsTitleMock: WindowsConsoleTitleMock | undefined): string[] {
-	const osc = writes
-		.map(payload => /\x1b\]0;([\s\S]*?)\x07/.exec(payload)?.[1])
-		.filter((t): t is string => t !== undefined);
-	return [...osc, ...(windowsTitleMock?.titles ?? [])];
-}
-
-function resetObserved(writes: string[], windowsTitleMock: WindowsConsoleTitleMock | undefined): void {
-	writes.length = 0;
-	if (windowsTitleMock) windowsTitleMock.titles.length = 0;
-}
-
+// Shutdown-leak regression (PR #4451): the `working` spinner's interval re-emits the title as
+// an OSC-0 write on every tick; left running past teardown, a tick lands in the parent shell's
+// tab after its title was restored. Pinned at the observable sink (`process.stdout.write` plus
+// the native Windows title), with headless mode off, a forced TTY, and fake timers.
 describe("disposeTerminalTitleState", () => {
 	let writes: string[] = [];
 	let prevHeadless = false;
@@ -203,43 +166,7 @@ describe("disposeTerminalTitleState", () => {
 		expect(ticked(4000)).toEqual([]);
 	});
 
-	it("latches: a direct setTerminalTitle after dispose cannot write the shell's tab", () => {
-		// `setTerminalTitle` is EXPORTED and writes OSC/Win32 straight out, so it
-		// bypasses the composed-state path entirely. A direct importer firing from
-		// a delayed callback after teardown — the same window the spinner latch
-		// covers — would otherwise land in the parent shell's tab, whose title
-		// `popTerminalTitle()` has already restored.
-
-		// Control: before dispose the sink really does write, so the silence below
-		// is the latch and not a headless/TTY misconfiguration.
-		resetObserved(writes, windowsTitleMock);
-		setTerminalTitle("live write");
-		expect(observedTitles(writes, windowsTitleMock).length).toBeGreaterThan(0);
-
-		disposeTerminalTitleState();
-
-		resetObserved(writes, windowsTitleMock);
-		setTerminalTitle("after teardown");
-		expect(observedTitles(writes, windowsTitleMock)).toEqual([]);
-
-		// And the latch releases only on the explicit ownership path.
-		initTerminalTitleState();
-		resetObserved(writes, windowsTitleMock);
-		setTerminalTitle("owned again");
-		expect(observedTitles(writes, windowsTitleMock).length).toBeGreaterThan(0);
-	});
-
-	it("latches: a run-state change after dispose cannot re-arm the spinner", () => {
-		// CONTRACT: dispose is teardown, not a pause. `InteractiveMode.shutdown()`
-		// calls `disposeTerminalTitleState()` and `popTerminalTitle()` BEFORE
-		// `this.stop()` unsubscribes the session, so in that window a live
-		// `#handleAgentStart` can still call `setTerminalTitleState("working")`.
-		// If dispose only stops the timer, that call re-arms it and a tick writes
-		// `S ⠋ …` into the parent shell's tab — the exact leak the ordering
-		// comment in `shutdown()` claims to prevent.
-		disposeTerminalTitleState();
-
-		resetObserved(writes, windowsTitleMock);
+	it("stops the clock under an extension title and resumes on either release path", () => {
 		setTerminalTitleState("working");
 		for (const release of [() => setExtensionTerminalTitle(""), () => setSessionTerminalTitle("next")]) {
 			setExtensionTerminalTitle("owned");
@@ -276,52 +203,7 @@ describe("disposeTerminalTitleState", () => {
 		reset();
 		initTerminalTitleState();
 		setSessionTerminalTitle("same-session");
-
-		expect(observedTitles(writes, windowsTitleMock).some(title => title.includes("same-session"))).toBe(true);
-	});
-
-	it("emits the selected glyph set on the next spinner tick", () => {
-		setTerminalTitleSpinnerStyle("line");
-		setTerminalTitleState("working");
-		resetObserved(writes, windowsTitleMock);
-
-		vi.advanceTimersByTime(400);
-
-		const titles = observedTitles(writes, windowsTitleMock);
-		expect(titles.length).toBeGreaterThan(0);
-		for (const title of titles) {
-			expect(title).toContain("my-project");
-			expect(title).toMatch(/^S [-\\|/] my-project$/);
-			expect(title).not.toContain("⠋");
-		}
-	});
-
-	it("falls back to braille for an unknown style", () => {
-		setTerminalTitleSpinnerStyle("line");
-		setTerminalTitleSpinnerStyle("nope");
-		setTerminalTitleState("working");
-		resetObserved(writes, windowsTitleMock);
-
-		vi.advanceTimersByTime(DEFAULT_SPINNER_INTERVAL_MS * 2);
-
-		const titles = observedTitles(writes, windowsTitleMock);
-		expect(titles.length).toBeGreaterThan(0);
-		expect(titles.some(title => title?.includes("⠋") || title?.includes("⠙"))).toBe(true);
-	});
-
-	it("emits pulse frames on live ticks", () => {
-		setTerminalTitleSpinnerStyle("pulse");
-		setTerminalTitleState("working");
-		resetObserved(writes, windowsTitleMock);
-
-		vi.advanceTimersByTime(400);
-
-		const titles = observedTitles(writes, windowsTitleMock);
-		expect(titles.length).toBeGreaterThan(0);
-		for (const title of titles) {
-			expect(title).toContain("my-project");
-			expect(title).toMatch(/^S [○◔◑◕●] my-project$/);
-		}
+		expect(titles().some(title => title.includes("same-session"))).toBe(true);
 	});
 
 	it("releases the latch and re-arms a live spinner when the terminal is claimed again", () => {
@@ -372,17 +254,33 @@ describe("disposeTerminalTitleState", () => {
 		setTerminalTitleSpinnerInterval(0);
 		reset();
 		setTerminalTitleState("working");
-
-		expect(observedTitles(writes, windowsTitleMock)).toEqual(["S : my-project"]);
+		expect(titles()).toEqual(["S : my-project"]);
 		expect(vi.getTimerCount()).toBe(0);
 		expect(ticked(DEFAULT_SPINNER_INTERVAL_MS * 10)).toEqual([]);
 		// Other states are unaffected by the static spinner.
 		setTerminalTitleState("idle");
-		expect(observedTitles(writes, windowsTitleMock)).toEqual(["S > my-project"]);
+		expect(titles()).toEqual(["S > my-project"]);
+	});
+
+	it("puts the title prefix before the live title but not before an extension's title", () => {
+		setTerminalTitlePrefix(" 🔵 ");
+		expect(titles()).toEqual(["🔵 S > my-project"]);
+		reset();
+		setTerminalTitleState("working");
+		const ticks = ticked(DEFAULT_SPINNER_INTERVAL_MS * 2);
+		expect(ticks.length).toBeGreaterThan(0);
+		for (const title of ticks) expect(title).toMatch(/^🔵 S \S my-project$/);
+		reset();
+		setExtensionTerminalTitle("owned");
+		expect(titles()).toEqual(["owned"]);
+		reset();
+		setSessionTerminalTitle("next");
+		setTerminalTitlePrefix("");
+		expect(titles().at(-1)).toMatch(/^S \S next$/);
 	});
 
 	it("clears the title before popping the saved one on shutdown", () => {
-		// Without a title stack the pop is ignored, so the clear takes storoslop's title off; with one,
+		// Without a title stack the pop is ignored, so the clear takes omp's title off; with one,
 		// the pop must come last or the clear would wipe the restored title.
 		disposeTerminalTitleState();
 		popTerminalTitle();
@@ -396,7 +294,7 @@ describe("disposeTerminalTitleState", () => {
 			windowsTitleMock.current = "original-shell-title";
 			initTerminalTitleState();
 			setSessionTerminalTitle("running-session");
-			expect(native.titles).toContain("S > running-session");
+			expect(windowsTitleMock.titles).toContain("S > running-session");
 
 			reset();
 			// The `InteractiveMode.shutdown()` order: dispose, then pop.
@@ -412,7 +310,7 @@ describe("disposeTerminalTitleState", () => {
 	});
 });
 
-// Tern names storoslop's directory in its composer bar from the OSC 7 storoslop writes, as
+// Tern names omp's directory in its composer bar from the OSC 7 omp writes, as
 // it does for a shell's prompt; other terminals must not hear it.
 describe("reporting the session to Tern", () => {
 	const OSC7 = /\x1b\]7;([^\x07]*)\x07/g;

@@ -12,14 +12,6 @@ import { discoverWatchdogFiles } from "../src/advisor/watchdog";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 describe.skip("advisor watchdog prompt discovery", () => {
-	const tempDirs: TempDir[] = [];
-
-	afterEach(async () => {
-		for (const tempDir of tempDirs.splice(0)) {
-			await tempDir.remove();
-		}
-	});
-
 	it("appends WATCHDOG.md and active child repo context to the advisor prompt", async () => {
 		await using tempDir = await TempDir.create("pi-advisor-watchdog-");
 		const cwd = tempDir.join("project-root");

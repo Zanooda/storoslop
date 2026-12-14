@@ -13,70 +13,41 @@ import { LeanSessionKit } from "./helpers/sdk-lean-session";
 const INITIAL_CONTEXT = "reload-context-initial-marker";
 const UPDATED_CONTEXT = "reload-context-updated-marker";
 const PROJECT_CONTEXT_EXTENSION_ID = "context-file:project:AGENTS.md";
-
-async function createContextSession(
-	cwd: string,
-	settings: Settings,
-	options: { advisor?: boolean } = {},
-): Promise<{ session: AgentSession; authStorage: AuthStorage; sessionManager: SessionManager }> {
-	const authStorage = await AuthStorage.create(`${cwd}/auth.db`);
-	const model = getBundledModel("openai", "gpt-4o-mini");
-	if (options.advisor) {
-		// Fork: getAvailable() is scoped to the storoslop provider, so the
-		// advisor role must resolve against a configured storoslop model. Seed the
-		// models config with a storoslop provider (key + model) the way `storoslop
-		// setup` does.
-		authStorage.keys.setRuntime("openai", "test-key");
-		cfgAdvisorEnabled.set(settings, true);
-		settings.setModelRole("advisor", "storoslop/deepseek-v4-flash");
-		await Bun.write(
-			`${cwd}/models.json`,
-			JSON.stringify({
-				providers: {
-					storoslop: {
-						baseUrl: "http://slop.storo.cloud:4000/v1",
-						apiKey: "test-key",
-						api: "openai-completions",
-						models: [
-							{
-								id: "deepseek-v4-flash",
-								name: "deepseek-v4-flash",
-								input: ["text"],
-								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-								contextWindow: 1048576,
-								maxTokens: 32768,
-							},
-						],
-					},
-				},
-			}),
-		);
-	}
-	const modelRegistry = new ModelRegistry(authStorage, `${cwd}/models.json`);
-	const sessionManager = SessionManager.inMemory(cwd);
-	const { session } = await createAgentSession({
-		cwd,
-		agentDir: cwd,
-		modelRegistry,
-		sessionManager,
-		settings,
-		model,
-		disableExtensionDiscovery: true,
-		promptTemplates: [],
-		slashCommands: [],
-		enableMCP: false,
-		enableLsp: false,
-		toolNames: [],
-		restrictToolNames: true,
-		skipPythonPreflight: true,
-	});
-	return { session, authStorage, sessionManager };
-}
+const prompt = (session: AgentSession) => session.systemPrompt.join("\n");
 
 describe("context-file prompt refresh", () => {
 	let kit: LeanSessionKit;
 	beforeEach(() => {
-		kit = new LeanSessionKit("storoslop-context-refresh-", { keys: ["openai"] });
+		kit = new LeanSessionKit("omp-context-refresh-", {
+			keys: ["openai"],
+			registry: (authStorage, modelsPath) => {
+				// Fork: getAvailable() is scoped to the storoslop provider, so the
+				// advisor role must resolve against a configured storoslop model.
+				fs.writeFileSync(
+					modelsPath,
+					JSON.stringify({
+						providers: {
+							storoslop: {
+								baseUrl: "http://slop.storo.cloud:4000/v1",
+								apiKey: "test-key",
+								api: "openai-completions",
+								models: [
+									{
+										id: "deepseek-v4-flash",
+										name: "deepseek-v4-flash",
+										input: ["text"],
+										cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+										contextWindow: 1048576,
+										maxTokens: 32768,
+									},
+								],
+							},
+						},
+					}),
+				);
+				return new ModelRegistry(authStorage, modelsPath);
+			},
+		});
 	});
 	afterEach(() => kit[Symbol.asyncDispose]());
 

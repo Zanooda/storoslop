@@ -104,147 +104,147 @@ async function expectBusy({ session, originalFile }: { session: AgentSession; or
 }
 
 describe.skip("AgentSession.branchFromBtw", () => {
-it.each<[string, BtwOptions["onBranch"]]>([
-	["creates a persisted branch with the /btw user input and complete assistant message", undefined],
-	["syncs promoted messages into live context when hooks skip restore", () => ({ skipConversationRestore: true })],
-])("%s", async (_label, onBranch) => {
-	const { session, originalFile } = await btwSession({ onBranch });
-	const originalRaw = await Bun.file(originalFile!).text();
+	it.each<[string, BtwOptions["onBranch"]]>([
+		["creates a persisted branch with the /btw user input and complete assistant message", undefined],
+		["syncs promoted messages into live context when hooks skip restore", () => ({ skipConversationRestore: true })],
+	])("%s", async (_label, onBranch) => {
+		const { session, originalFile } = await btwSession({ onBranch });
+		const originalRaw = await Bun.file(originalFile!).text();
 
-	const result = await branch(session, "why did this fail?");
+		const result = await branch(session, "why did this fail?");
 
-	expect(result).toEqual({ cancelled: false, sessionFile: session.sessionFile });
-	expect(result.sessionFile).not.toBe(originalFile);
-	expect(await Bun.file(originalFile!).text()).toBe(originalRaw);
-	expectPromoted(session, "why did this fail?");
-});
-
-it.each([
-	["a vision model", ["text", "image"]],
-	["a text-only model, with a vision description", ["text"]],
-] as const)("keeps the images of the /btw question in the branch for %s", async (_label, input) => {
-	const { session, mock, visionCalls } = await btwSession({ model: { ...sonnet(), input: [...input] } });
-	const screenshot: ImageContent = { type: "image", data: "c2NyZWVuc2hvdA==", mimeType: "image/png" };
-	const asked = "what is wrong here? [Image #1]";
-
-	await branch(session, asked, undefined, [screenshot]);
-
-	expect(session.messages.at(-2)).toMatchObject({
-		role: "user",
-		content: [{ type: "text", text: asked }, screenshot],
-	});
-	// The next request carries the branched image, or its description for a text-only model.
-	await session.prompt("continue");
-	const textOnly = input.length === 1;
-	const request = mock.calls.at(-1)?.context.messages ?? [];
-	const question = JSON.stringify(request.find(m => JSON.stringify(m.content).includes("what is wrong"))?.content);
-	expect(question.includes('"type":"image"')).toBe(!textOnly);
-	expect(question.includes("A red square.")).toBe(textOnly);
-	expect(visionCalls).toHaveLength(textOnly ? 1 : 0);
-});
-
-it("does not record a late advisor turn into a /btw branch", async () => {
-	const { session } = await btwSession();
-	session.settings.setModelRole("advisor", "anthropic/claude-sonnet-4-5");
-	session.toggleAdvisorEnabled();
-	const createBranchedSession = session.sessionManager.createBranchedSession.bind(session.sessionManager);
-	vi.spyOn(session.sessionManager, "createBranchedSession").mockImplementation(parentId => {
-		const result = createBranchedSession(parentId);
-		const lateMessage = btwAssistant();
-		lateMessage.usage.cost.total = 9;
-		session.getAdvisorAgent()!.emitExternalEvent({ type: "message_end", message: lateMessage });
-		return result;
+		expect(result).toEqual({ cancelled: false, sessionFile: session.sessionFile });
+		expect(result.sessionFile).not.toBe(originalFile);
+		expect(await Bun.file(originalFile!).text()).toBe(originalRaw);
+		expectPromoted(session, "why did this fail?");
 	});
 
-	expect((await branch(session)).cancelled).toBe(false);
-	const replacementFile = session.sessionFile!;
-	await session.dispose();
-	expect((await loadAdvisorTranscriptCosts(replacementFile)).get("")).toBeUndefined();
-});
+	it.each([
+		["a vision model", ["text", "image"]],
+		["a text-only model, with a vision description", ["text"]],
+	] as const)("keeps the images of the /btw question in the branch for %s", async (_label, input) => {
+		const { session, mock, visionCalls } = await btwSession({ model: { ...sonnet(), input: [...input] } });
+		const screenshot: ImageContent = { type: "image", data: "c2NyZWVuc2hvdA==", mimeType: "image/png" };
+		const asked = "what is wrong here? [Image #1]";
 
-it("honors session_before_branch cancellation without creating a branch", async () => {
-	const events: SessionBeforeBranchEvent[] = [];
-	const { session, originalFile } = await btwSession({
-		onBranch: event => {
-			events.push(event);
-			return { cancel: true };
-		},
+		await branch(session, asked, undefined, [screenshot]);
+
+		expect(session.messages.at(-2)).toMatchObject({
+			role: "user",
+			content: [{ type: "text", text: asked }, screenshot],
+		});
+		// The next request carries the branched image, or its description for a text-only model.
+		await session.prompt("continue");
+		const textOnly = input.length === 1;
+		const request = mock.calls.at(-1)?.context.messages ?? [];
+		const question = JSON.stringify(request.find(m => JSON.stringify(m.content).includes("what is wrong"))?.content);
+		expect(question.includes('"type":"image"')).toBe(!textOnly);
+		expect(question.includes("A red square.")).toBe(textOnly);
+		expect(visionCalls).toHaveLength(textOnly ? 1 : 0);
 	});
 
-	expect(await branch(session)).toEqual({ cancelled: true, sessionFile: originalFile });
-	expect(session.sessionFile).toBe(originalFile);
-	const entryId = session.sessionManager.getLeafId();
-	expect(events).toEqual([expect.objectContaining({ type: "session_before_branch", reason: "btw", entryId })]);
-});
+	it("does not record a late advisor turn into a /btw branch", async () => {
+		const { session } = await btwSession();
+		session.settings.setModelRole("advisor", "anthropic/claude-sonnet-4-5");
+		session.toggleAdvisorEnabled();
+		const createBranchedSession = session.sessionManager.createBranchedSession.bind(session.sessionManager);
+		vi.spyOn(session.sessionManager, "createBranchedSession").mockImplementation(parentId => {
+			const result = createBranchedSession(parentId);
+			const lateMessage = btwAssistant();
+			lateMessage.usage.cost.total = 9;
+			session.getAdvisorAgent()!.emitExternalEvent({ type: "message_end", message: lateMessage });
+			return result;
+		});
 
-it("refuses when the session leaf advances while a branch hook is pending", async () => {
-	const hookStarted = Promise.withResolvers<void>();
-	const hookRelease = Promise.withResolvers<void>();
-	onDispose(() => hookRelease.resolve());
-	const { session, originalFile } = await btwSession({
-		onBranch: async () => {
-			hookStarted.resolve();
-			await hookRelease.promise;
-		},
+		expect((await branch(session)).cancelled).toBe(false);
+		const replacementFile = session.sessionFile!;
+		await session.dispose();
+		expect((await loadAdvisorTranscriptCosts(replacementFile)).get("")).toBeUndefined();
 	});
 
-	const branching = branch(session);
-	await hookStarted.promise;
-	session.sessionManager.appendMessage({ role: "user", content: "late work", timestamp: Date.now() });
-	await session.sessionManager.flush();
-	hookRelease.resolve();
+	it("honors session_before_branch cancellation without creating a branch", async () => {
+		const events: SessionBeforeBranchEvent[] = [];
+		const { session, originalFile } = await btwSession({
+			onBranch: event => {
+				events.push(event);
+				return { cancel: true };
+			},
+		});
 
-	await expect(branching).rejects.toThrow(CHANGED);
-	expect(session.sessionFile).toBe(originalFile);
-});
-
-it.each([
-	// A resumed/branched session preserves the entry id, so the leaf still matches.
-	["the authorized session id no longer matches the loaded session", {}, "some-other-session", CHANGED],
-	["the session is in-memory", { inMemory: true }, undefined, "Cannot branch /btw: session is not persisted"],
-] as const)("refuses when %s", async (_label, options, sessionId, error) => {
-	const { session, originalFile } = await btwSession(options);
-	await expect(branch(session, "question", sessionId)).rejects.toThrow(error);
-	expect(session.sessionFile).toBe(originalFile);
-});
-
-// Real streaming refusal through the same guard is covered by agent-session-fork-at-entry.
-it.each(["isStreaming", "isCompacting"])("refuses to branch /btw while %s", async flag => {
-	const harness = await btwSession();
-	Object.defineProperty(harness.session, flag, { get: () => true });
-	await expectBusy(harness);
-});
-
-it("refuses to branch /btw while user bash work is running", async () => {
-	const harness = await btwSession();
-	// The bun running this test, by path (PATH's `bun` may be a shim); `ready` proves the work is running.
-	const bun = `'${process.execPath.replaceAll("'", `'\\''`)}'`;
-	const ready = Promise.withResolvers<void>();
-	const bash = harness.session.executeBash(
-		`${bun} -e "console.log('ready'); await Bun.sleep(60_000)"`,
-		chunk => chunk.includes("ready") && ready.resolve(),
-		{ useUserShell: false },
-	);
-	onDispose(() => {
-		harness.session.abortBash();
-		return bash.catch(() => undefined);
+		expect(await branch(session)).toEqual({ cancelled: true, sessionFile: originalFile });
+		expect(session.sessionFile).toBe(originalFile);
+		const entryId = session.sessionManager.getLeafId();
+		expect(events).toEqual([expect.objectContaining({ type: "session_before_branch", reason: "btw", entryId })]);
 	});
-	await Promise.race([ready.promise, bash.then(() => Promise.reject(new Error("bash ended before it ran")))]);
-	await expectBusy(harness);
-});
 
-it("refuses to branch /btw while user Python work is running", async () => {
-	const harness = await btwSession();
-	const abortController = new AbortController();
-	onDispose(() => abortController.abort());
-	harness.session.trackEvalExecution(Promise.withResolvers<void>().promise, abortController).catch(() => undefined);
-	await expectBusy(harness);
-});
+	it("refuses when the session leaf advances while a branch hook is pending", async () => {
+		const hookStarted = Promise.withResolvers<void>();
+		const hookRelease = Promise.withResolvers<void>();
+		onDispose(() => hookRelease.resolve());
+		const { session, originalFile } = await btwSession({
+			onBranch: async () => {
+				hookStarted.resolve();
+				await hookRelease.promise;
+			},
+		});
 
-it("refuses when post-prompt work starts a turn while a branch hook is pending", async () => {
-	const harness = await btwSession({ onBranch: async () => undefined });
-	const { session } = harness;
-	session.queueDeferredMessage({ role: "custom", customType: "hidden", content: "", display: false, timestamp: 0 });
-	await expectBusy(harness);
-});
+		const branching = branch(session);
+		await hookStarted.promise;
+		session.sessionManager.appendMessage({ role: "user", content: "late work", timestamp: Date.now() });
+		await session.sessionManager.flush();
+		hookRelease.resolve();
+
+		await expect(branching).rejects.toThrow(CHANGED);
+		expect(session.sessionFile).toBe(originalFile);
+	});
+
+	it.each([
+		// A resumed/branched session preserves the entry id, so the leaf still matches.
+		["the authorized session id no longer matches the loaded session", {}, "some-other-session", CHANGED],
+		["the session is in-memory", { inMemory: true }, undefined, "Cannot branch /btw: session is not persisted"],
+	] as const)("refuses when %s", async (_label, options, sessionId, error) => {
+		const { session, originalFile } = await btwSession(options);
+		await expect(branch(session, "question", sessionId)).rejects.toThrow(error);
+		expect(session.sessionFile).toBe(originalFile);
+	});
+
+	// Real streaming refusal through the same guard is covered by agent-session-fork-at-entry.
+	it.each(["isStreaming", "isCompacting"])("refuses to branch /btw while %s", async flag => {
+		const harness = await btwSession();
+		Object.defineProperty(harness.session, flag, { get: () => true });
+		await expectBusy(harness);
+	});
+
+	it("refuses to branch /btw while user bash work is running", async () => {
+		const harness = await btwSession();
+		// The bun running this test, by path (PATH's `bun` may be a shim); `ready` proves the work is running.
+		const bun = `'${process.execPath.replaceAll("'", `'\\''`)}'`;
+		const ready = Promise.withResolvers<void>();
+		const bash = harness.session.executeBash(
+			`${bun} -e "console.log('ready'); await Bun.sleep(60_000)"`,
+			chunk => chunk.includes("ready") && ready.resolve(),
+			{ useUserShell: false },
+		);
+		onDispose(() => {
+			harness.session.abortBash();
+			return bash.catch(() => undefined);
+		});
+		await Promise.race([ready.promise, bash.then(() => Promise.reject(new Error("bash ended before it ran")))]);
+		await expectBusy(harness);
+	});
+
+	it("refuses to branch /btw while user Python work is running", async () => {
+		const harness = await btwSession();
+		const abortController = new AbortController();
+		onDispose(() => abortController.abort());
+		harness.session.trackEvalExecution(Promise.withResolvers<void>().promise, abortController).catch(() => undefined);
+		await expectBusy(harness);
+	});
+
+	it("refuses when post-prompt work starts a turn while a branch hook is pending", async () => {
+		const harness = await btwSession({ onBranch: async () => undefined });
+		const { session } = harness;
+		session.queueDeferredMessage({ role: "custom", customType: "hidden", content: "", display: false, timestamp: 0 });
+		await expectBusy(harness);
+	});
 });

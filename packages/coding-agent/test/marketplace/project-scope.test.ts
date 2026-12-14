@@ -62,7 +62,13 @@ describe("project registry resolution", () => {
 		["prefers a plain ancestor .storoslop above the git root", [".storoslop", "project/.git"], "project", "", null],
 		["ignores a temp root's .storoslop/plugins", ["tmp/.storoslop/plugins"], "tmp/scratch/work", null, "tmp"],
 		["ignores a temp root's .git", ["tmp/.git"], "tmp/scratch/work", null, "tmp"],
-		["finds a project's .storoslop below the temp root", ["tmp/project/.storoslop"], "tmp/project/sub", "tmp/project", "tmp"],
+		[
+			"finds a project's .storoslop below the temp root",
+			["tmp/project/.storoslop"],
+			"tmp/project/sub",
+			"tmp/project",
+			"tmp",
+		],
 	])("%s", async (_name, dirs, cwd, anchor, tmp) => {
 		mkdirs(...dirs, cwd);
 		if (tmp) vi.spyOn(os, "tmpdir").mockReturnValue(at(tmp));
@@ -100,20 +106,23 @@ describe("project registry resolution", () => {
 		},
 	);
 
-	it.each([true, false])("skips another account's inactive .storoslop/agent root (cwd git anchor: %p)", async hasGit => {
-		const cwd = at("other-user", "work", "project");
-		mkdirs(
-			"other-user/.storoslop/agent",
-			"other-user/.storoslop/plugins",
-			hasGit ? "other-user/work/project/.git" : "other-user/work/project",
-		);
-		vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
-		mockHome();
-		vi.spyOn(piUtils, "getAgentDir").mockReturnValue(at("isolated-agent"));
+	it.each([true, false])(
+		"skips another account's inactive .storoslop/agent root (cwd git anchor: %p)",
+		async hasGit => {
+			const cwd = at("other-user", "work", "project");
+			mkdirs(
+				"other-user/.storoslop/agent",
+				"other-user/.storoslop/plugins",
+				hasGit ? "other-user/work/project/.git" : "other-user/work/project",
+			);
+			vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
+			mockHome();
+			vi.spyOn(piUtils, "getAgentDir").mockReturnValue(at("isolated-agent"));
 
-		expect(await resolveActiveProjectRegistryPath(cwd)).toBe(hasGit ? registryAt(cwd) : null);
-		expect(await resolveOrDefaultProjectRegistryPath(at("other-user"))).toBeUndefined();
-	});
+			expect(await resolveActiveProjectRegistryPath(cwd)).toBe(hasGit ? registryAt(cwd) : null);
+			expect(await resolveOrDefaultProjectRegistryPath(at("other-user"))).toBeUndefined();
+		},
+	);
 
 	it("keeps an active repo-local .storoslop/agent directory in project scope", async () => {
 		mkdirs("project/.storoslop/agent");

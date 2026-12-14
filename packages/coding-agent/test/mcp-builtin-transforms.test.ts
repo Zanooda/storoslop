@@ -63,7 +63,7 @@ describe("built-in MCP transforms", () => {
 
 	test("an explicit enable outranks the drop", async () => {
 		// `/mcp enable` on another tool's server lands in the user allowlist; on
-		// an storoslop-owned entry it writes `enabled: true`.
+		// an omp-owned entry it writes `enabled: true`.
 		await writeJson(path.join(dirs.agent, "mcp.json"), { mcpServers: {}, enabledServers: ["codex_js"] });
 		await writeJson(path.join(dirs.project, ".storoslop", "mcp.json"), {
 			mcpServers: {
@@ -79,9 +79,9 @@ describe("built-in MCP transforms", () => {
 	});
 
 	test("does not report a match under a name a higher-priority server owns", async () => {
-		// The storoslop-owned `codex_js` is the one that connects; Codex's same-named
+		// The omp-owned `codex_js` is the one that connects; Codex's same-named
 		// entry was shadowed already, so listing it as replaced would be wrong.
-		await writeJson(path.join(projectDir, ".storoslop", "mcp.json"), {
+		await writeJson(path.join(dirs.project, ".storoslop", "mcp.json"), {
 			mcpServers: { codex_js: { command: "mine" } },
 		});
 

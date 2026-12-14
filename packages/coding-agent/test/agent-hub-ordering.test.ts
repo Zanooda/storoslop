@@ -148,17 +148,10 @@ describe("Agent hub row ordering", () => {
 	});
 
 	it("renders a useful empty state before any task agents exist", () => {
-		geometry = stubStdoutGeometry(120);
-		const hub = makeHub(new AgentRegistry());
-
-		try {
-			const rendered = Bun.stripANSI(hub.render(120).join("\n"));
-			expect(rendered).toContain("No agents in this session");
-			expect(rendered).toContain("Finished, parked, and killed subagents remain with the session");
-			expect(rendered).toContain("Resume that session with storoslop-dev");
-		} finally {
-			hub.dispose();
-		}
+		const rendered = text(makeHub(new AgentRegistry()));
+		expect(rendered).toContain("No agents in this session");
+		expect(rendered).toContain("Finished, parked, and killed subagents remain with the session");
+		expect(rendered).toContain("Resume that session with storoslop-dev");
 	});
 
 	it("captures initial ranking when agents load after empty construction", () => {
@@ -465,7 +458,7 @@ describe("Agent hub row ordering", () => {
 			history: {
 				outputPath: "/tmp/Reviewer.md",
 				patchPath: "/tmp/Reviewer.patch",
-				branchName: "storoslop/task/Reviewer",
+				branchName: "omp/task/Reviewer",
 			},
 			createdAt,
 		});
@@ -513,7 +506,7 @@ describe("Agent hub row ordering", () => {
 		expect(rendered).toContain("Output /tmp/Reviewer.md");
 		expect(rendered).toContain("Patch /tmp/Reviewer.patch");
 		hub.handleInput("\x1b[6~");
-		expect(text(hub, 140)).toContain("Worktree branch storoslop/task/Reviewer");
+		expect(text(hub, 140)).toContain("Worktree branch omp/task/Reviewer");
 	});
 
 	it("shows dense measured usage for running and completed progress with aggregate coverage", () => {

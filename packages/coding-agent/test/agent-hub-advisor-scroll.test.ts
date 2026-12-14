@@ -118,19 +118,12 @@ async function settleRemoteRefresh(): Promise<void> {
 	await Promise.resolve();
 }
 
-beforeAll(async () => {
-	resetSettingsForTest();
-	await Settings.init({ inMemory: true });
-	await initTheme();
-});
-
-afterAll(() => {
-	resetSettingsForTest();
-});
-
 describe.skip("AgentTranscriptViewer", () => {
-	let rowsDesc: PropertyDescriptor | undefined;
-
+	beforeAll(async () => {
+		resetSettingsForTest();
+		await Settings.init({ inMemory: true });
+	});
+	afterAll(() => resetSettingsForTest());
 	beforeEach(() => {
 		vi.useFakeTimers();
 	});

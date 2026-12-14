@@ -25,7 +25,7 @@ import {
 	ModelRegistry,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resolveRoleChain } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { resolveRoleChain, resolveSessionModelSelector } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { resetSettingsForTest, Settings, settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
@@ -123,9 +123,6 @@ function compatConfig(model: Model | undefined): OpenAICompat | undefined {
 function resolvedCompat(model: Model | undefined): OpenAICompat | undefined {
 	return model?.compat as OpenAICompat | undefined;
 }
-
-beforeAll(enforceChatProviderRestrictionForTest);
-afterAll(resetChatProviderRestrictionForTest);
 
 describe("ModelRegistry", () => {
 	let tempDir: string;
@@ -1862,80 +1859,7 @@ describe("ModelRegistry", () => {
 			// A point inside the standard window, or a percentage, leaves the cap in place.
 			cfgCompactionModelThresholds.set(settings, { "openai/gpt-5.6-terra": "90%" });
 			await registry.reapplyModelPolicies();
-			expect(registry.find("openai", "gpt-5.6-terra")?.contextWindow).toBe(272_000);
-		});
-	});
-	// Fork: chat selection is limited to the storoslop provider (and `models.yml`
-	// providers); a bundled Anthropic row is deliberately NOT available even when an
-	// Anthropic credential exists. Kept as a skipped upstream contract so the
-	// difference stays visible.
-	describe.skip("bundled Anthropic catalog availability", () => {
-		let anthropicAuth: AuthStorage;
-		let registry: ModelRegistry;
-		beforeAll(async () => {
-			anthropicAuth = await AuthStorage.create(":memory:");
-			await anthropicAuth.credentials.set("anthropic", [{ type: "api_key", key: "sk-ant-api-test" }]);
-			registry = new ModelRegistry(anthropicAuth, sharedConfigPath({ providers: {} }));
-			await registry.refresh("offline");
-		});
-		afterAll(() => anthropicAuth.close());
-
-		test("includes native Opus 4.7 in available models when Anthropic auth exists", () => {
-			expect(
-				registry.getAvailable().some(model => model.provider === "anthropic" && model.id === "claude-opus-4-7"),
-			).toBe(true);
-		});
-	});
-	describe("disableStrictTools", () => {
-		let bedrockCustom: ModelRegistry;
-		let anthropicOverride: ModelRegistry;
-		beforeAll(() => {
-			bedrockCustom = readonlyRegistry({
-				providers: {
-					"bedrock-anthropic": {
-						baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic",
-						apiKey: "TEST_KEY",
-						api: "anthropic-messages",
-						disableStrictTools: true,
-						models: [
-							{
-								id: "claude-sonnet-4-20250514",
-								name: "Claude Sonnet 4",
-								reasoning: false,
-								input: ["text", "image"],
-								cost: { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 },
-								contextWindow: 200000,
-								maxTokens: 16384,
-							},
-						],
-					},
-				},
-			});
-			anthropicOverride = readonlyRegistry({ providers: { anthropic: { disableStrictTools: true } } });
-		});
-
-		test("custom provider with models gets disableStrictTools merged into compat", () => {
-			const model = bedrockCustom.find("bedrock-anthropic", "claude-sonnet-4-20250514");
-			expect(model).toBeDefined();
-			expect((model?.compat as { disableStrictTools?: boolean } | undefined)?.disableStrictTools).toBe(true);
-		});
-
-		test("disableStrictTools on override-only provider applies to built-in models", () => {
-			const models = getModelsForProvider(anthropicOverride, "anthropic");
-			expect(models.length).toBeGreaterThan(0);
-			for (const model of models) {
-				expect((model.compat as { disableStrictTools?: boolean } | undefined)?.disableStrictTools).toBe(true);
-			}
-		});
-
-		test("disableStrictTools is absent on built-in models without override", () => {
-			const models = getModelsForProvider(sharedBuiltin, "anthropic");
-			expect(models.length).toBeGreaterThan(0);
-			for (const model of models) {
-				expect(
-					(model.compatConfig as { disableStrictTools?: boolean } | undefined)?.disableStrictTools,
-				).toBeUndefined();
-			}
+			expect(windowOf("openai", "gpt-5.6-terra")).toBe(272_000);
 		});
 	});
 

@@ -80,7 +80,9 @@ describe("profile alias installer", () => {
 	);
 
 	it("reports the forwarded command and can target the current source invocation", async () => {
-		expect((await install({ shellPath: "/bin/bash", platform: "linux" })).result.command).toBe("storoslop --profile=work");
+		expect((await install({ shellPath: "/bin/bash", platform: "linux" })).result.command).toBe(
+			"storoslop --profile=work",
+		);
 
 		const script = "/repo/packages/coding-agent/src/cli.ts";
 		const { result, content } = await install({

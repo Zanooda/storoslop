@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as path from "node:path";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { isJudgmentApi } from "@oh-my-pi/pi-ai/judgment";
@@ -36,12 +36,9 @@ function nativeJudgeFixture(provider: string): Model<"typesafe"> {
 }
 
 describe("ModelRegistry lazy bundled composition", () => {
-	const tempDirs: TempDir[] = [];
-	const authStorages: AuthStorage[] = [];
-
+	const cleanup: Array<() => unknown> = [];
 	afterEach(async () => {
-		for (const authStorage of authStorages.splice(0)) authStorage.close();
-		await Promise.all(tempDirs.splice(0).map(tempDir => tempDir.remove().catch(() => {})));
+		for (const step of cleanup.splice(0).reverse()) await step();
 	});
 	const track = <T extends { mockRestore(): void }>(spy: T): T => {
 		cleanup.push(() => spy.mockRestore());
@@ -369,15 +366,12 @@ describe("ModelRegistry lazy bundled composition", () => {
 	});
 
 	test("query order preserves ordering, snapshots, and model identity", async () => {
-		const createRegistry = async (name: string): Promise<ModelRegistry> => {
-			const tempDir = TempDir.createSync(`@model-registry-lazy-${name}-`);
-			tempDirs.push(tempDir);
-			const authStorage = await AuthStorage.create(path.join(tempDir.path(), "auth.db"));
-			authStorages.push(authStorage);
+		const createRegistry = async (name: string) => {
+			const { dir, authStorage } = await fixtureDir(`lazy-${name}`);
 			// Fork: storoslop is the only provider, so it must be configured in
 			// models.yml (with an API key) for it to surface in getAvailable().
 			await Bun.write(
-				path.join(tempDir.path(), "models.yml"),
+				path.join(dir, "models.yml"),
 				JSON.stringify({
 					providers: {
 						storoslop: {
@@ -391,41 +385,36 @@ describe("ModelRegistry lazy bundled composition", () => {
 					},
 				}),
 			);
-			return new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml"));
+			return new ModelRegistry(authStorage, path.join(dir, "models.yml"));
+		};
+		const expectSameObjects = (models: readonly Model<Api>[], all: readonly Model<Api>[]) => {
+			const allByKey = new Map(all.map(model => [key(model), model]));
+			for (const model of models) expect(allByKey.get(key(model))).toBe(model);
 		};
 		const forkModel = (models: readonly Model<Api>[]) =>
 			models.find(model => model.provider === "storoslop" && model.id === "deepseek-v4-flash");
 
-		const findFirstRegistry = await createRegistry("find-first");
-		const foundBeforeAll = findFirstRegistry.find("storoslop", "deepseek-v4-flash");
+		const findFirst = await createRegistry("find-first");
+		const foundBeforeAll = findFirst.find("storoslop", "deepseek-v4-flash");
 		expect(foundBeforeAll).toBeDefined();
-		const availableBeforeAll = findFirstRegistry.getAvailable();
-		const availableAgain = findFirstRegistry.getAvailable();
+		const availableBeforeAll = findFirst.getAvailable();
+		const availableAgain = findFirst.getAvailable();
 		expect(availableAgain).not.toBe(availableBeforeAll);
-		expect(availableAgain).toEqual(availableBeforeAll);
-		for (let index = 0; index < availableBeforeAll.length; index += 1) {
-			expect(availableAgain[index]).toBe(availableBeforeAll[index]);
-		}
-		const allAfterSelectiveQueries = findFirstRegistry.getAll();
-		expect(findFirstRegistry.getAll()).toBe(allAfterSelectiveQueries);
-		expect(foundBeforeAll).toBe(
-			allAfterSelectiveQueries.find(model => model.provider === "storoslop" && model.id === "deepseek-v4-flash"),
-		);
-		expect(foundBeforeAll).toBe(
-			availableBeforeAll.find(model => model.provider === "storoslop" && model.id === "deepseek-v4-flash"),
-		);
-		expectSameModelObjects(availableBeforeAll, allAfterSelectiveQueries);
+		availableAgain.forEach((model, index) => expect(model).toBe(availableBeforeAll[index]));
+		expect(availableAgain).toHaveLength(availableBeforeAll.length);
+		const allAfterSelective = findFirst.getAll();
+		expect(findFirst.getAll()).toBe(allAfterSelective);
+		expect(foundBeforeAll).toBe(forkModel(allAfterSelective));
+		expect(foundBeforeAll).toBe(forkModel(availableBeforeAll));
+		expectSameObjects(availableBeforeAll, allAfterSelective);
 
-		const allFirstRegistry = await createRegistry("all-first");
-		const allBeforeSelectiveQueries = allFirstRegistry.getAll();
-		const availableAfterAll = allFirstRegistry.getAvailable();
-		const foundAfterAll = allFirstRegistry.find("storoslop", "deepseek-v4-flash");
-		expect(allFirstRegistry.getAll()).toBe(allBeforeSelectiveQueries);
-		expect(foundAfterAll).toBe(
-			allBeforeSelectiveQueries.find(model => model.provider === "storoslop" && model.id === "deepseek-v4-flash"),
-		);
-		expectSameModelObjects(availableAfterAll, allBeforeSelectiveQueries);
-		expect(modelKeys(allBeforeSelectiveQueries)).toEqual(modelKeys(allAfterSelectiveQueries));
-		expect(modelKeys(availableAfterAll)).toEqual(modelKeys(availableBeforeAll));
+		const allFirst = await createRegistry("all-first");
+		const allBeforeSelective = allFirst.getAll();
+		const availableAfterAll = allFirst.getAvailable();
+		expect(allFirst.find("storoslop", "deepseek-v4-flash")).toBe(forkModel(allBeforeSelective));
+		expect(allFirst.getAll()).toBe(allBeforeSelective);
+		expectSameObjects(availableAfterAll, allBeforeSelective);
+		expect(allBeforeSelective.map(key)).toEqual(allAfterSelective.map(key));
+		expect(availableAfterAll.map(key)).toEqual(availableBeforeAll.map(key));
 	});
 });

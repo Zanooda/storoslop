@@ -752,7 +752,9 @@ describe("hindsightBackend cwd rebind", () => {
 
 it("delivers a queued retain even when the session pointer clears before the flush (#1902)", async () => {
 	const retainBatchSpy = stubRetainBatch();
-	const session = await startSession(hsSettings({ "hindsight.bankId": "storoslop" }), { sessionId: "s-dispose-flush" });
+	const session = await startSession(hsSettings({ "hindsight.bankId": "storoslop" }), {
+		sessionId: "s-dispose-flush",
+	});
 	const st = state(session);
 	await st.enqueueRetain("call-durable", [{ content: "durable fact", context: "test context" }]);
 

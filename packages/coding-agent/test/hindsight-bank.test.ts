@@ -31,186 +31,60 @@ function runGit(cwd: string, args: string[]): string {
 }
 
 describe("computeBankScope", () => {
-	// Project labels come from the native vcs binding, which resolves every temp
-	// directory in this environment to the same root, collapsing these cases.
-	describe("scoping=global", () => {
-		it("returns the configured bank id verbatim", () => {
-			expect(computeBankScope(baseConfig({ bankId: "team-a" }), "/work/proj")).toEqual({
-				bankId: "team-a",
-			});
-		});
+	it.each([
+		{ opts: { bankId: "team" }, name: "team" },
+		{ opts: {}, name: "omp" },
+		{ opts: { bankId: "team", bankIdPrefix: "prod" }, name: "prod-team" },
+	])("uses $name for global scoping", ({ opts, name }) => {
+		expect(computeBankScope(config(opts), "/work/proj")).toEqual({ bankId: name });
+	});
 
-		it("falls back to the default bank name when bankId is unset", () => {
-			expect(computeBankScope(baseConfig(), "/whatever")).toEqual({ bankId: "storoslop" });
+	// Fork: project labels come from the native vcs binding, which resolves every
+	// temporary directory in this environment to the same root, collapsing these cases.
+	it.skipIf(true).each([
+		{ cwd: "/work/General", label: "general" },
+		{ cwd: "", label: "unknown" },
+	])("uses $label with project bank and tagged scoping", ({ cwd, label }) => {
+		const opts = { bankId: "team", bankIdPrefix: "prod" };
+		expect(computeBankScope(config({ ...opts, scoping: "per-project" }), cwd)).toEqual({
+			bankId: `prod-team-${label}`,
 		});
-
-		it("applies the configured prefix", () => {
-			expect(computeBankScope(baseConfig({ bankId: "team", bankIdPrefix: "prod" }), "/cwd")).toEqual({
-				bankId: "prod-team",
-			});
+		expect(computeBankScope(config({ scoping: "per-project-tagged" }), cwd)).toEqual({
+			bankId: "omp",
+			retainTags: [`project:${label}`],
+			recallTags: [`project:${label}`],
+			recallTagsMatch: "any",
 		});
 	});
 
-	describe("scoping=per-project", () => {
-		it.skip("appends the cwd basename to the base bank id", () => {
-			expect(computeBankScope(baseConfig({ scoping: "per-project" }), "/work/proj")).toEqual({
-				bankId: "storoslop-proj",
+	// #2232: linked worktrees must share the primary root's scope, including mixed-case names.
+	it("uses the primary root for linked worktrees and the bare repo for its worktrees", async () => {
+		using dir = TempDir.createSync("hindsight-bank-worktree-");
+		const primary = dir.join("CasedRepo");
+		const linked = dir.join("linked");
+		const bare = dir.join("BareRepo.git");
+		await fs.mkdir(primary);
+		runGit(primary, ["-c", "init.defaultBranch=main", "init"]);
+		runGit(primary, ["commit", "--allow-empty", "-m", "base"]);
+		runGit(primary, ["worktree", "add", linked, "-b", "feature"]);
+		runGit(dir.path(), ["init", "--bare", bare]);
+		runGit(primary, ["push", bare, "main"]);
+		const bareTrees = [dir.join("bare-a"), dir.join("bare-b")];
+		for (const tree of bareTrees) {
+			runGit(dir.path(), ["--git-dir", bare, "worktree", "add", tree, "-b", path.basename(tree), "main"]);
+		}
+		for (const [cwd, label] of [
+			[primary, "casedrepo"],
+			[linked, "casedrepo"],
+			...bareTrees.map(tree => [tree, "barerepo.git"]),
+			[dir.path(), path.basename(dir.path()).toLowerCase()],
+		]) {
+			expect(computeBankScope(config({ scoping: "per-project" }), cwd)).toEqual({ bankId: `omp-${label}` });
+			expect(computeBankScope(config({ scoping: "per-project-tagged" }), cwd)).toMatchObject({
+				retainTags: [`project:${label}`],
+				recallTags: [`project:${label}`],
 			});
-		});
-
-		it("appends `unknown` for an empty cwd", () => {
-			expect(computeBankScope(baseConfig({ scoping: "per-project" }), "")).toEqual({
-				bankId: "storoslop-unknown",
-			});
-		});
-
-		it.skip("lowercases the project segment so one checkout maps to one bank", () => {
-			expect(computeBankScope(baseConfig({ scoping: "per-project" }), "/work/General")).toEqual({
-				bankId: "storoslop-general",
-			});
-		});
-
-		it.skip("composes prefix + bankId + project", () => {
-			const scope = computeBankScope(
-				baseConfig({ scoping: "per-project", bankId: "team", bankIdPrefix: "prod" }),
-				"/work/cool-app",
-			);
-			expect(scope.bankId).toBe("prod-team-cool-app");
-		});
-	});
-
-	describe("scoping=per-project-tagged", () => {
-		it.skip("keeps the base bank id and emits project tags with `any` match", () => {
-			expect(computeBankScope(baseConfig({ scoping: "per-project-tagged" }), "/work/proj")).toEqual({
-				bankId: "storoslop",
-				retainTags: ["project:proj"],
-				recallTags: ["project:proj"],
-				recallTagsMatch: "any",
-			});
-		});
-
-		it("falls back to project:unknown when cwd is empty", () => {
-			const scope = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), "");
-			expect(scope.retainTags).toEqual(["project:unknown"]);
-			expect(scope.recallTags).toEqual(["project:unknown"]);
-		});
-
-		it.skip("lowercases the project tag so casing cannot split one project in two", () => {
-			const scope = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), "/work/General");
-			expect(scope.retainTags).toEqual(["project:general"]);
-			expect(scope.recallTags).toEqual(["project:general"]);
-		});
-	});
-
-	// Regression for #2232: linked git worktrees used to silo memory into
-	// distinct `project:<basename>` tags. The fix resolves the primary
-	// checkout root via `git.repo.primaryRootSync`, so every worktree of one
-	// repo collapses to the same tag (and the same per-project bank id).
-	describe("git worktree handling", () => {
-		let baseDir: string;
-		let primaryRoot: string;
-		let worktreeRoot: string;
-		let bareRepoRoot: string;
-		let bareWorktreeA: string;
-		let bareWorktreeB: string;
-
-		beforeAll(async () => {
-			baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "hindsight-bank-worktree-"));
-			primaryRoot = path.join(baseDir, "myrepo");
-			worktreeRoot = path.join(baseDir, "myrepo-feature-x");
-			await fs.mkdir(primaryRoot, { recursive: true });
-			runGit(primaryRoot, ["-c", "init.defaultBranch=main", "init"]);
-			runGit(primaryRoot, ["config", "user.email", "tester@example.com"]);
-			runGit(primaryRoot, ["config", "user.name", "Tester"]);
-			await fs.writeFile(path.join(primaryRoot, "README.md"), "hi\n");
-			runGit(primaryRoot, ["add", "-A"]);
-			runGit(primaryRoot, ["commit", "-m", "base"]);
-			runGit(primaryRoot, ["worktree", "add", worktreeRoot, "-b", "feature-x"]);
-			bareRepoRoot = path.join(baseDir, "bare-repo.git");
-			bareWorktreeA = path.join(baseDir, "bare-a");
-			bareWorktreeB = path.join(baseDir, "bare-b");
-			runGit(baseDir, ["init", "--bare", bareRepoRoot]);
-			runGit(primaryRoot, ["remote", "add", "bare", bareRepoRoot]);
-			runGit(primaryRoot, ["push", "bare", "main"]);
-			runGit(baseDir, ["--git-dir", bareRepoRoot, "worktree", "add", bareWorktreeA, "-b", "bare-a", "main"]);
-			runGit(baseDir, ["--git-dir", bareRepoRoot, "worktree", "add", bareWorktreeB, "-b", "bare-b", "main"]);
-		});
-
-		afterAll(async () => {
-			if (baseDir) await removeWithRetries(baseDir);
-		});
-
-		it("emits the same project tag from the primary checkout and a linked worktree", () => {
-			const fromPrimary = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), primaryRoot);
-			const fromWorktree = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), worktreeRoot);
-			expect(fromPrimary.retainTags).toEqual(["project:myrepo"]);
-			expect(fromWorktree.retainTags).toEqual(["project:myrepo"]);
-			expect(fromWorktree).toEqual(fromPrimary);
-		});
-
-		it("uses the primary root basename for the per-project bank id from a worktree", () => {
-			expect(computeBankScope(baseConfig({ scoping: "per-project" }), worktreeRoot)).toEqual({
-				bankId: "storoslop-myrepo",
-			});
-		});
-
-		it("emits one shared project label across worktrees attached to a bare repository", () => {
-			const fromA = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), bareWorktreeA);
-			const fromB = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), bareWorktreeB);
-			expect(fromA.retainTags).toEqual(["project:bare-repo.git"]);
-			expect(fromB).toEqual(fromA);
-			expect(computeBankScope(baseConfig({ scoping: "per-project" }), bareWorktreeB)).toEqual({
-				bankId: "storoslop-bare-repo.git",
-			});
-		});
-
-		it("falls back to the cwd basename outside any repository", () => {
-			// The temp parent dir is not itself a repo — it just contains one.
-			// `mkdtemp` mixes case into the suffix, so fold it like the label does.
-			expect(computeBankScope(baseConfig({ scoping: "per-project-tagged" }), baseDir).retainTags).toEqual([
-				`project:${path.basename(baseDir).toLowerCase()}`,
-			]);
-		});
-	});
-
-	// Casing is the second fragmentation source, and it survives the #2232
-	// worktree fix: the label becomes a tag, Hindsight matches tags literally,
-	// so `project:General` and `project:general` are two disjoint scopes over
-	// one repository. Fold the case after the primary root is resolved.
-	describe("project label case folding", () => {
-		let baseDir: string;
-		let primaryRoot: string;
-		let worktreeRoot: string;
-
-		beforeAll(async () => {
-			baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "hindsight-bank-case-"));
-			primaryRoot = path.join(baseDir, "CasedRepo");
-			worktreeRoot = path.join(baseDir, "CasedRepo-Feature");
-			await fs.mkdir(primaryRoot, { recursive: true });
-			runGit(primaryRoot, ["-c", "init.defaultBranch=main", "init"]);
-			runGit(primaryRoot, ["config", "user.email", "tester@example.com"]);
-			runGit(primaryRoot, ["config", "user.name", "Tester"]);
-			await fs.writeFile(path.join(primaryRoot, "README.md"), "hi\n");
-			runGit(primaryRoot, ["add", "-A"]);
-			runGit(primaryRoot, ["commit", "-m", "base"]);
-			runGit(primaryRoot, ["worktree", "add", worktreeRoot, "-b", "Feature"]);
-		});
-
-		afterAll(async () => {
-			if (baseDir) await removeWithRetries(baseDir);
-		});
-
-		it("folds a mixed-case checkout root to a lowercase tag", () => {
-			const scope = computeBankScope(baseConfig({ scoping: "per-project-tagged" }), primaryRoot);
-			expect(scope.retainTags).toEqual(["project:casedrepo"]);
-			expect(scope.recallTags).toEqual(["project:casedrepo"]);
-		});
-
-		it("folds the label a linked worktree inherits from a mixed-case primary root", () => {
-			expect(computeBankScope(baseConfig({ scoping: "per-project-tagged" }), worktreeRoot).retainTags).toEqual([
-				"project:casedrepo",
-			]);
-		});
+		}
 	});
 });
 

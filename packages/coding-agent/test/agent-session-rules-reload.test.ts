@@ -1,5 +1,5 @@
 /**
- * `RULES.md` is a sticky always-apply rule rendered into the system prompt. Creating or editing it while storoslop
+ * `RULES.md` is a sticky always-apply rule rendered into the system prompt. Creating or editing it while omp
  * runs and then resetting the context (`/clear`) or starting a new session (`/new`) MUST make the next prompt
  * observe the current file, not the rule set frozen at session creation (issue #10940).
  */
@@ -8,108 +8,22 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { getConfigRootDir, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
+import { getConfigRootDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
-function buildLocalModel(api: string): Model<Api> {
-	return buildModel({
-		id: "rules-reload-model",
-		name: "Rules Reload Model",
-		api,
-		provider: "managed-primary",
-		baseUrl: "http://127.0.0.1:8080/v1",
-		reasoning: false,
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 4096,
-		maxTokens: 1024,
-	} as ModelSpec<Api>) as Model<Api>;
-}
+/** Kit whose sessions discover rules from disk (`rules` left unset). */
+const newKit = () => new LeanSessionKit("pi-rules-reload-", { keys: ["openai"] });
 
-// User-scope `RULES.md` resolves through the process-global agent dir (getAgentDir()),
-// not the createAgentSession `agentDir` option, so a user-scope case must redirect it.
-const originalAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
-const fallbackAgentDir = path.join(getConfigRootDir(), "agent");
-
-function restoreAgentDir(): void {
-	if (originalAgentDirEnv) {
-		setAgentDir(originalAgentDirEnv);
-	} else {
-		setAgentDir(fallbackAgentDir);
-		delete process.env.PI_CODING_AGENT_DIR;
-	}
-}
-
-async function createReloadSession(tempDir: TempDir): Promise<{ session: AgentSession; authStorage: AuthStorage }> {
-	const marker = Bun.nanoseconds().toString(36);
-	const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-	authStorage.keys.setRuntime("managed-primary", "test-key");
-	const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
-	const { session } = await createAgentSession({
-		cwd: tempDir.path(),
-		agentDir: tempDir.path(),
-		sessionManager: SessionManager.inMemory(tempDir.path()),
-		authStorage,
-		modelRegistry,
-		settings: Settings.isolated({ "compaction.enabled": false }),
-		model: buildLocalModel(`rules-reload-${marker}`),
-		disableExtensionDiscovery: true,
-		skills: [],
-		// rules intentionally omitted so discovery runs against disk.
-		promptTemplates: [],
-		slashCommands: [],
-		enableMCP: false,
-		enableLsp: false,
-		skipPythonPreflight: true,
-	});
-	return { session, authStorage };
-}
-
-async function expectStickyRuleReload(
-	reset: (session: AgentSession) => Promise<unknown>,
-	opts: { seedInitial: boolean; scope: "user" | "project" },
-): Promise<void> {
-	using tempDir = TempDir.createSync("@pi-rules-reload-");
-	const marker = Bun.nanoseconds().toString(36);
-	const original = `ORIGINAL_STICKY_${marker}`;
-	const updated = `UPDATED_STICKY_${marker}`;
-	// User scope: `<agentDir>/RULES.md` via the process-global getAgentDir().
-	// Project scope: nearest `.storoslop/RULES.md` walking up from cwd.
-	if (opts.scope === "user") setAgentDir(tempDir.path());
-	const rulesMd =
-		opts.scope === "user"
-			? path.join(tempDir.path(), "RULES.md")
-			: path.join(tempDir.path(), ".storoslop", "RULES.md");
-	if (opts.seedInitial) {
-		await fs.mkdir(path.dirname(rulesMd), { recursive: true });
-		await fs.writeFile(rulesMd, original);
-	}
-
-	const { session, authStorage } = await createReloadSession(tempDir);
-
-	try {
-		await session.refreshBaseSystemPrompt();
-		if (opts.seedInitial) {
-			expect(session.systemPrompt.join("\n")).toContain(original);
-		} else {
-			expect(session.systemPrompt.join("\n")).not.toContain(updated);
-		}
-
-		await fs.mkdir(path.dirname(rulesMd), { recursive: true });
-		await fs.writeFile(rulesMd, updated);
-		expect(await reset(session)).toBeTruthy();
-
-		const rebuilt = session.systemPrompt.join("\n");
-		expect(rebuilt).toContain(updated);
-		if (opts.seedInitial) expect(rebuilt).not.toContain(original);
-	} finally {
-		await session.dispose();
-		authStorage.close();
-		if (opts.scope === "user") restoreAgentDir();
-	}
+/** Points the process-global agent dir (where user-scope `RULES.md` resolves, not `agentDir`) at `dir` until disposed. */
+function redirectAgentDir(dir: string): Disposable {
+	const original = process.env.PI_CODING_AGENT_DIR;
+	setAgentDir(dir);
+	return {
+		[Symbol.dispose]() {
+			setAgentDir(original || path.join(getConfigRootDir(), "agent"));
+			if (!original) delete process.env.PI_CODING_AGENT_DIR;
+		},
+	};
 }
 
 describe("AgentSession sticky RULES.md reload on session reset", () => {

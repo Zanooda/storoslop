@@ -143,21 +143,27 @@ describe("windows native addon staging", () => {
 		expect(probed).toEqual([versionDir]);
 	});
 
-	it("removes only older version directories after the current native version loads", async () => {
-		const nativesDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-natives-cache-"));
-		const [currentMajor, currentMinor, currentPatch] = packageJson.version.split(".").map(Number);
-		const futureVersion = `${currentMajor + 1}.0.0`;
-		// Older cousins of the loaded package version — must exist for the current
-		// lineage regardless of whether the fork tracks 1.x or upstream's 17.x, so
-		// both are strictly older than `packageJson.version`. Step down through
-		// minor/major when patch is already 0 (e.g. 1.3.0), otherwise clamping
-		// the patch would collapse both onto the current version.
-		const olderVersion = ([major, minor, patch]: readonly [number, number, number]): [number, number, number] =>
-			patch > 0 ? [major, minor, patch - 1] : minor > 0 ? [major, minor - 1, 99] : [major - 1, 99, 99];
-		const freshParts = olderVersion([currentMajor, currentMinor, currentPatch]);
-		const staleParts = olderVersion(freshParts);
-		const staleVersion = staleParts.join(".");
-		const freshVersion = freshParts.join(".");
+	it.skipIf(process.platform === "win32")("reports the process mapping a cache file until it exits", async () => {
+		const versionDir = path.join(tempDir("omp-natives-cache-"), "19.4.1");
+		const addon = path.join(versionDir, "embedded-a", `pi_natives.${process.platform}-${process.arch}.node`);
+		await Bun.write(addon, "native addon");
+		const holder = Bun.spawn(
+			[
+				process.execPath,
+				"--eval",
+				`import { openSync } from "node:fs";
+				const file = process.argv[1];
+				const mapping = Bun.mmap(file, { shared: false });
+				// Darwin's lsof can see open descriptors even for a non-image mmap.
+				if (process.platform === "darwin") openSync(file);
+				console.log("mapped:", mapping[0]);
+				await Bun.stdin.text();
+				console.log(mapping[0]);`,
+				addon,
+			],
+			{ stdin: "pipe", stdout: "pipe" },
+		);
+		const output = holder.stdout.getReader();
 		try {
 			expect(new TextDecoder().decode((await output.read()).value)).toContain("mapped: 110");
 			expect(nativeCacheHolders(versionDir).holders).toContain(holder.pid);

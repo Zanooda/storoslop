@@ -572,6 +572,43 @@ describe("ModelHub", () => {
 			expect(screen(hub)).toContain("prov-a");
 			expect(screen(hub).includes("lm-studio")).toBe(visible);
 		});
+
+		test.each([true, false])("open-time refresh re-probes a hidden local once (up: %p)", async up => {
+			let serving = false;
+			const refreshIfStale = vi.fn(async () => {
+				serving = up;
+				return true;
+			});
+			const { hub } = localHub(() => [PROV_A, ...(serving ? [makeModel("lm-studio", "local-model")] : [])], {
+				getProviderDiscoveryState: id => discoveryState(id, serving ? "ok" : "unavailable"),
+				refreshIfStale,
+			});
+			await settle();
+			expect(refreshIfStale).toHaveBeenCalledTimes(1);
+			expect(screen(hub).includes("lm-studio")).toBe(up);
+			expect(screen(hub).includes("local-model")).toBe(up);
+		});
+
+		test.each([
+			{
+				name: "discovery succeeds with zero models",
+				state: { status: "empty" },
+				hints: ["Discovery succeeded but returned 0 models", "/models returns { data: [{ id }] }"],
+			},
+			{
+				name: "the discovery endpoint returns 404",
+				state: { status: "unavailable", error: "HTTP 404 from http://192.168.5.3:8085/v1/models" },
+				hints: ["http://192.168.5.3:8085/v1/models returned 404", "baseUrl"],
+			},
+		])("shows a provider-tab hint when $name", async ({ state, hints }) => {
+			const { hub } = localHub([], {
+				getProviderDiscoveryState: id => ({ ...discoveryState(id, "", false), ...state }),
+			});
+			await Bun.sleep(0);
+			press(hub, DOWN); // All models → the sole provider entry.
+			await Bun.sleep(0);
+			expectText(screen(hub, 200), hints);
+		});
 	});
 
 	describe("quick-switch cycle, custom roles, and presets", () => {
@@ -795,7 +832,7 @@ describe("ModelHub", () => {
 		});
 
 		test("overlay tombstones do not hide stored scoped default assignments", async () => {
-			await using root = await TempDir.create("storoslop-model-hub-");
+			await using root = await TempDir.create("omp-model-hub-");
 			const roles = "modelRoles:\n  default: test/claude-haiku-4.5\n  smol: test/claude-haiku-4.5\n";
 			await Bun.write(root.join("agent", "config.yml"), `modelRoleStorage: project\n${roles}`);
 			await Bun.write(root.join("project", ".storoslop", "config.yml"), roles);
@@ -1084,7 +1121,6 @@ describe("ModelHub", () => {
 			press(hub, LEFT, DOWN); // sidebar: DOWN hops to the first provider
 			expect(screen(hub)).toContain("prov-a ·");
 		});
-
 	});
 
 	// Real waits: the hub debounces provider refreshes with a real 120ms setTimeout and the

@@ -140,16 +140,10 @@ test("noncanonical home never becomes a native project config root", async () =>
 	writeFile(path.join(project, ".storoslop", "SYSTEM.md"), "project system prompt\n");
 
 	for (const alias of [`${home}${path.sep}`, link]) {
-		const ctx: LoadContext = { cwd, home: alias, repoRoot: null };
-		const prompts = await loadNative<SystemPrompt>(systemPromptCapability.id, ctx);
-		const rules = await loadNative<Rule>(ruleCapability.id, ctx);
-		const skills = await loadNative<Skill>(skillCapability.id, ctx);
-
-		expect(prompts.map(p => p.path)).toEqual([path.join(project, ".storoslop", "SYSTEM.md")]);
-		expect(rules.filter(rule => rule.path === path.join(home, ".storoslop", "RULES.md"))).toEqual([]);
-		expect(
-			skills.filter(skill => skill.path === path.join(home, ".storoslop", "skills", "operator", "SKILL.md")),
-		).toEqual([]);
+		const { prompts, rules, skills } = await loadAll({ cwd, home: alias, repoRoot: null });
+		expect(prompts).toEqual([path.join(project, ".storoslop", "SYSTEM.md")]);
+		expect(rules).not.toContain(path.join(home, ".storoslop", "RULES.md"));
+		expect(skills).not.toContain(path.join(home, ".storoslop", "skills", "operator", "SKILL.md"));
 	}
 
 	const atHome = await loadProvider<Rule>(ruleCapability.id, "native", { cwd: home, home: link, repoRoot: null });

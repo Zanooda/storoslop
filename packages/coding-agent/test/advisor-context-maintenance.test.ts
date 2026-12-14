@@ -13,7 +13,6 @@ import { convertAnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic";
 import { createMockModel, type MockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
@@ -38,6 +37,69 @@ const ANCHOR_TOKENS = 371_200 + 200 + 150;
 interface AdvisorCompactionSummaryFixture extends CompactionSummaryMessage {
 	advisorUsageAnchorStartIndex?: number;
 	preserveData?: compactionModule.CompactionResult["preserveData"];
+}
+
+const key = (model: Model) => `${model.provider}/${model.id}`;
+const count = (text: string, needle: string) => text.split(needle).length - 1;
+const responsesWire = (model: Model, context: Context) =>
+	JSON.stringify(buildParams(model as Model<"openai-responses">, context, undefined, undefined).params.input);
+
+function usageAnchor(
+	advisorMock: MockModel,
+	timestamp: number,
+	cost = 0,
+	text = "prior advisor output",
+): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [{ type: "text", text }],
+		api: advisorMock.api,
+		provider: advisorMock.provider,
+		model: advisorMock.id,
+		usage: {
+			input: 200,
+			output: 150,
+			cacheRead: 371_200,
+			cacheWrite: 0,
+			totalTokens: ANCHOR_TOKENS,
+			cost: { input: 0, output: cost, cacheRead: 0, cacheWrite: 0, total: cost },
+		},
+		stopReason: "stop",
+		timestamp,
+	};
+}
+
+function compactionSummary(timestamp: number): AdvisorCompactionSummaryFixture {
+	// `[summary, retained]` is the compacted array; index 2 is the first
+	// position eligible for a newly appended provider-usage anchor.
+	return {
+		role: "compactionSummary",
+		summary: "bounded advisor summary",
+		tokensBefore: ANCHOR_TOKENS,
+		timestamp,
+		advisorUsageAnchorStartIndex: 2,
+	};
+}
+
+function nativeSummary(provider: string): AdvisorCompactionSummaryFixture & {
+	providerPayload: OpenAIResponsesHistoryPayload;
+} {
+	const compactionItem = { type: "compaction", encrypted_content: "advisor-native-state" };
+	const replacementHistory = [
+		{ type: "message", role: "user", content: [{ type: "input_text", text: "native-retained-decision" }] },
+		compactionItem,
+	];
+	return {
+		...compactionSummary(Date.now() - 3_000),
+		advisorUsageAnchorStartIndex: 1,
+		providerPayload: { type: "openaiResponsesHistory", provider, items: replacementHistory },
+		preserveData: { openaiRemoteCompaction: { provider, replacementHistory, compactionItem } },
+	};
+}
+
+function expectNativeReplay(wire: string): void {
+	expect(count(wire, "native-retained-decision")).toBe(1);
+	expect(count(wire, "advisor-native-state")).toBe(1);
 }
 
 describe.skip("AgentSession advisor context maintenance", () => {

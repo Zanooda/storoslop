@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi, beforeAll, afterAll } from "bun:test";
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,20 +12,20 @@ import {
 	type Model,
 } from "@oh-my-pi/pi-ai";
 import { getOAuthProviders, unregisterOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
-import type { OAuthCredentials } from "@oh-my-pi/pi-ai/oauth/types";
 import {
 	ModelRegistry,
 	type ProviderConfigInput,
 	enforceChatProviderRestrictionForTest,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { resolveCliModel } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { cfgExtendedContext } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { logger, removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
 
-// This file asserts the fork's single-provider policy itself.
-beforeAll(enforceChatProviderRestrictionForTest);
-afterAll(resetChatProviderRestrictionForTest);
+type ModelSpec = NonNullable<ProviderConfigInput["models"]>[number];
+type ModifyModels = NonNullable<NonNullable<ProviderConfigInput["oauth"]>["modifyModels"]>;
 
 // This file asserts the fork's single-provider policy itself.
 beforeAll(enforceChatProviderRestrictionForTest);
@@ -215,50 +215,10 @@ describe("ModelRegistry runtime provider registration", () => {
 				],
 			}),
 		);
-		const isGatewayImage = (model: Model<Api>) => model.provider === "my-gateway" && model.id === "gpt-image-2";
-
-		expect(registry.getAvailable("image").some(isGatewayImage)).toBe(true);
-		expect(registry.getAll().some(isGatewayImage)).toBe(false);
-		await registry.refresh("offline");
-		expect(registry.getAll("image").some(isGatewayImage)).toBe(true);
-	});
-
-	test("an extension-registered chat model never enters the all-kind pool", () => {
-		registry.registerProvider(
-			"my-gateway",
-			{
-				baseUrl: "https://gateway.example.com/v1",
-				apiKey: "RUNTIME_KEY",
-				api: "openai-completions",
-				models: [
-					{ ...baseModel, id: "gpt-5-runtime" },
-					{ ...baseModel, id: "gpt-image-2", api: "openai-images", kind: "image" },
-				],
-			},
-			"ext://runtime",
-		);
-		const isGatewayImage = (model: Model<Api>) => model.provider === "my-gateway" && model.id === "gpt-image-2";
-		const isGatewayChat = (model: Model<Api>) => model.provider === "my-gateway" && model.id === "gpt-5-runtime";
-
-		// The runner-kind surface survives `kind === "all"`…
-		expect(registry.getAvailable("all").some(isGatewayImage)).toBe(true);
-		// …but the extension's chat row is dropped, so a chat role — which reads
-		// `getAvailable("all")` through `roleCandidatePool` — can never resolve to it.
-		expect(registry.getAvailable("all").some(isGatewayChat)).toBe(false);
-		expect(registry.getAvailable("chat").some(isGatewayChat)).toBe(false);
-	});
-
-	test("an extension model keeps its configured snapcompact shape across refresh", async () => {
-		const snapcompactShape = { variant: "11on16-bw", frameSize: 1932 };
-		registry.registerProvider(
-			"my-gateway",
-			{
-				baseUrl: "https://gateway.example.com/v1",
-				apiKey: "RUNTIME_KEY",
-				api: "openai-completions",
-				models: [{ ...baseModel, id: "gemini-3.5-flash", snapcompactShape }],
-			},
-			"ext://runtime",
+		register(
+			"custom-provider",
+			runtime({ apiKey: "TEST_RUNTIME_KEY", api: "custom-runtime-api", streamSimple, models: [baseModel] }),
+			"ext://b",
 		);
 		const check = () => {
 			expect(registry.getAvailable("image").some(isImage)).toBe(true);
@@ -1071,7 +1031,7 @@ describe("ModelRegistry runtime provider registration", () => {
 		}
 	});
 
-	// `storoslop usage` probes credentials before discovery, so a discovery-only provider has no model to read
+	// `omp usage` probes credentials before discovery, so a discovery-only provider has no model to read
 	// a URL from; and a provider-scoped accessor must not answer with some model's own baseUrl.
 	test.each<[string, Record<string, unknown>, string | undefined]>([
 		["before any model is discovered", {}, undefined],

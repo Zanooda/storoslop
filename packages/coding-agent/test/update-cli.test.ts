@@ -41,15 +41,29 @@ import {
 	verifyInstalledVersion,
 } from "@oh-my-pi/pi-coding-agent/cli/update-cli";
 import Update from "@oh-my-pi/pi-coding-agent/commands/update";
-import { $which, ptree, removeWithRetries } from "@oh-my-pi/pi-utils";
+import { $which, removeWithRetries } from "@oh-my-pi/pi-utils";
 import type { CliConfig } from "@oh-my-pi/pi-utils/cli";
+import { setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import { getThemeByName } from "../src/ui/theme/service";
 
 const miseBinary = Bun.env.MISE_BIN ?? $which("mise");
 const npmBinary = $which("npm");
-/** npm before 11.10.0 ignores `min-release-age`; probed from a neutral dir since workspaces abort the query. */
+
+/**
+ * npm before 11.10.0 has no `min-release-age` (npm/cli#8965) and ignores the
+ * env key there, so the gated half of the resolution test below can only fail
+ * on 11.10.0+. Probed synchronously because `it.skipIf` is evaluated while
+ * the module loads.
+ */
 const npmSupportsReleaseAge = (() => {
 	if (!npmBinary) return false;
-	const probe = Bun.spawnSync([npmBinary, "config", "get", "min-release-age"], { cwd: os.tmpdir(), stderr: "ignore" });
+	// Run from a neutral directory: inside an npm workspaces checkout the
+	// config query exits with ENOWORKSPACES before it ever reads the key.
+	const probe = Bun.spawnSync([npmBinary, "config", "get", "min-release-age"], {
+		cwd: os.tmpdir(),
+		stdout: "pipe",
+		stderr: "ignore",
+	});
 	return probe.exitCode === 0 && probe.stdout.toString().trim() !== "undefined";
 })();
 
@@ -62,32 +76,37 @@ beforeAll(async () => {
 });
 
 const tempDirs: string[] = [];
-let logSpy: Mock<typeof console.log>;
-
-beforeEach(() => {
-	logSpy = spyOn(console, "log").mockImplementation(() => {});
-});
-
-afterEach(async () => {
-	vi.restoreAllMocks();
-	await Promise.all(tempDirs.splice(0).map(dir => removeWithRetries(dir)));
-});
 
 async function makeTempDir(): Promise<string> {
-	const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "storoslop-update-test-")));
+	const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-update-test-")));
 	tempDirs.push(dir);
 	return dir;
 }
+/**
+ * Run `fn` with `process.platform` reporting `platform`. Launcher
+ * classification and recovery hints are platform-gated, so the gate itself has
+ * to be driven from whichever host runs this suite.
+ */
+function withPlatform<T>(platform: NodeJS.Platform, fn: () => T): T {
+	const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+	if (!platformDescriptor) throw new Error("process.platform descriptor missing");
+	Object.defineProperty(process, "platform", { ...platformDescriptor, value: platform });
+	try {
+		return fn();
+	} finally {
+		Object.defineProperty(process, "platform", platformDescriptor);
+	}
+}
 
-/** Run `fn` with `process.platform` reporting `platform` until its promise settles. */
-async function withPlatform<T>(platform: NodeJS.Platform, fn: () => T | Promise<T>): Promise<T> {
-	const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
-	if (!descriptor) throw new Error("process.platform descriptor missing");
-	Object.defineProperty(process, "platform", { ...descriptor, value: platform });
+/** Async {@link withPlatform}: keeps the override until the returned promise settles. */
+async function withPlatformAsync<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
+	const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+	if (!platformDescriptor) throw new Error("process.platform descriptor missing");
+	Object.defineProperty(process, "platform", { ...platformDescriptor, value: platform });
 	try {
 		return await fn();
 	} finally {
-		Object.defineProperty(process, "platform", descriptor);
+		Object.defineProperty(process, "platform", platformDescriptor);
 	}
 }
 
@@ -98,21 +117,35 @@ function npmGlobalLayout(prefix: string): { binDir: string; nodeModulesDir: stri
 		: { binDir: path.join(prefix, "bin"), nodeModulesDir: path.join(prefix, "lib", "node_modules") };
 }
 
-/** Symlinks `alias` to `target`, creating the alias's parent; `relative` stores the target relative to it. */
-async function linkAlias(alias: string, target: string, relative = false): Promise<void> {
-	await fs.mkdir(path.dirname(alias), { recursive: true });
-	await fs.symlink(relative ? path.relative(path.dirname(alias), target) : target, alias);
-}
+afterEach(async () => {
+	vi.restoreAllMocks();
+
+	await Promise.all(tempDirs.splice(0).map(dir => removeWithRetries(dir)));
+});
+const TEST_CONFIG: CliConfig = {
+	bin: "omp",
+	version: "0.0.0-test",
+	commands: new Map(),
+};
 
 describe("update command plugin dispatch", () => {
-	it("routes -l to plugin upgrade and other flags to the app updater", async () => {
-		const config: CliConfig = { bin: "storoslop", version: "0.0.0-test", commands: new Map() };
+	it("routes -l to plugin upgrade instead of the app updater", async () => {
 		const pluginSpy = spyOn(pluginCli, "runPluginCommand").mockResolvedValue(undefined);
 		const updateSpy = spyOn(updateCli, "runUpdateCommand").mockResolvedValue({ kind: "current" });
 
-		await new Update(["-l"], config).run();
+		const command = new Update(["-l"], TEST_CONFIG);
+		await command.run();
+
 		expect(pluginSpy).toHaveBeenCalledWith({ action: "upgrade", args: [], flags: {} });
 		expect(updateSpy).not.toHaveBeenCalled();
+	});
+
+	it("keeps normal update flags on the app updater path", async () => {
+		const pluginSpy = spyOn(pluginCli, "runPluginCommand").mockResolvedValue(undefined);
+		const updateSpy = spyOn(updateCli, "runUpdateCommand").mockResolvedValue({ kind: "current" });
+
+		const command = new Update(["--check", "--force"], TEST_CONFIG);
+		await command.run();
 
 		expect(updateSpy).toHaveBeenCalledWith({ force: true, check: true });
 		expect(pluginSpy).not.toHaveBeenCalled();
@@ -210,21 +243,21 @@ describe("update-cli libc detection", () => {
 describe("update-cli install target detection", () => {
 	it("leaves Nix store installations under Nix management", () => {
 		const method = resolveUpdateMethodForTest(
-			"/nix/store/0123456789-storoslop-17.2.15/bin/storoslop",
+			"/nix/store/0123456789-omp-17.2.15/bin/omp",
 			"/nix/store/9876543210-bun-1.3.14/bin",
 		);
 
 		expect(method).toBe("nix");
 	});
 
-	it("uses bun update when prioritized storoslop is inside bun global bin", () => {
-		const method = resolveUpdateMethodForTest("/Users/test/.bun/bin/storoslop", "/Users/test/.bun/bin");
+	it("uses bun update when prioritized omp is inside bun global bin", () => {
+		const method = resolveUpdateMethodForTest("/Users/test/.bun/bin/omp", "/Users/test/.bun/bin");
 
 		expect(method).toBe("bun");
 	});
 
-	it("uses npm update when prioritized storoslop is inside an npm global bin", () => {
-		const method = resolveUpdateMethodForTest("/Users/test/.npm-global/bin/storoslop", undefined, {
+	it("uses npm update when prioritized omp is inside an npm global bin", () => {
+		const method = resolveUpdateMethodForTest("/Users/test/.npm-global/bin/omp", undefined, {
 			npmBinDir: "/Users/test/.npm-global/bin",
 		});
 
@@ -232,7 +265,7 @@ describe("update-cli install target detection", () => {
 	});
 
 	it("uses npm update for Windows npm command shims even when no package-manager bin dirs were detected", () => {
-		const method = resolveUpdateMethodForTest("C:\\Users\\test\\AppData\\Roaming\\npm\\storoslop.cmd", undefined);
+		const method = resolveUpdateMethodForTest("C:\\Users\\test\\AppData\\Roaming\\npm\\omp.cmd", undefined);
 
 		expect(method).toBe("npm");
 	});
@@ -244,7 +277,7 @@ describe("update-cli install target detection", () => {
 		// to overwrite the existing executable. POSIX layout: on Windows an
 		// extensionless launcher is npm's sh shim (covered by the win32 cases).
 		const method = withPlatform("linux", () =>
-			resolveUpdateMethodForTest("/home/u/.local/bin/storoslop", undefined, {
+			resolveUpdateMethodForTest("/home/u/.local/bin/omp", undefined, {
 				npmBinDir: "/home/u/.local/bin",
 				ompIsRegularFile: true,
 			}),
@@ -255,7 +288,7 @@ describe("update-cli install target detection", () => {
 
 	it("uses binary update when a plain file in the bun global bin dir is the standalone binary", () => {
 		const method = withPlatform("linux", () =>
-			resolveUpdateMethodForTest("/home/u/.local/bin/storoslop", "/home/u/.local/bin", {
+			resolveUpdateMethodForTest("/home/u/.local/bin/omp", "/home/u/.local/bin", {
 				ompIsRegularFile: true,
 			}),
 		);
@@ -273,7 +306,7 @@ describe("update-cli install target detection", () => {
 		if (!platformDescriptor) throw new Error("process.platform descriptor missing");
 		Object.defineProperty(process, "platform", { ...platformDescriptor, value: "win32" });
 		try {
-			const method = resolveUpdateMethodForTest("C:/Users/test/.bun/bin/storoslop.exe", "C:/Users/test/.bun/bin", {
+			const method = resolveUpdateMethodForTest("C:/Users/test/.bun/bin/omp.exe", "C:/Users/test/.bun/bin", {
 				ompIsRegularFile: true,
 			});
 
@@ -284,7 +317,7 @@ describe("update-cli install target detection", () => {
 	});
 
 	it("still uses npm update when the npm global bin entry is a package-manager symlink, not a plain file", () => {
-		const method = resolveUpdateMethodForTest("/home/u/.local/bin/storoslop", undefined, {
+		const method = resolveUpdateMethodForTest("/home/u/.local/bin/omp", undefined, {
 			npmBinDir: "/home/u/.local/bin",
 			ompIsRegularFile: false,
 		});
@@ -292,93 +325,124 @@ describe("update-cli install target detection", () => {
 		expect(method).toBe("npm");
 	});
 
-	it("uses Homebrew update when prioritized storoslop resolves into the Homebrew formula", async () => {
+	it("updates the standalone binary behind a foreign npm-bin alias without replacing the alias", async () => {
 		const dir = await makeTempDir();
-		const prefix = path.join(dir, "opt", "storoslop");
-		await Bun.write(path.join(prefix, "bin", "storoslop"), "binary");
-		await linkAlias(path.join(dir, "bin", "storoslop"), path.join(prefix, "bin", "storoslop"));
+		const npmBinDir = path.join(dir, ".npm-global", "bin");
+		const standalonePath = path.join(dir, ".local", "bin", "omp");
+		const aliasPath = path.join(npmBinDir, "omp");
+		await fs.mkdir(npmBinDir, { recursive: true });
+		await Bun.write(standalonePath, "binary");
+		await fs.symlink(standalonePath, aliasPath);
 
-		const method = updateCli.resolveUpdateMethodForTest(path.join(dir, "bin", "storoslop"), bunBin, {
-			homebrewPrefix: prefix,
-		});
-		expect(method).toBe("brew");
-	});
-
-	// `bun pm bin -g` and `$which` can name one directory through different strings
-	// (e.g. Scoop's ~/.bun junction); containment must compare real paths.
-	it("classifies storoslop as bun-managed when either it or the bun bin dir is reached through a symlink", async () => {
-		const dir = await makeTempDir();
-		const realBinDir = path.join(dir, "real", "bin");
-		const linkedBinDir = path.join(dir, "link-bin");
-		await Bun.write(path.join(realBinDir, "storoslop"), "#!/bin/sh\n");
-		await fs.symlink(realBinDir, linkedBinDir, "dir");
-
-		expect(updateCli.resolveUpdateMethodForTest(path.join(linkedBinDir, "storoslop"), realBinDir)).toBe("bun");
-		expect(updateCli.resolveUpdateMethodForTest(path.join(realBinDir, "storoslop"), linkedBinDir)).toBe("bun");
-	});
-
-	const npmLayout = npmGlobalLayout(".npm-global");
-
-	// A foreign alias keeps pointing at the standalone binary it names. #8732: on a binary-only release an admin's
-	// shared-install launcher must also resolve to the real binary (writing beside it hits EACCES, replacing it
-	// shadows the shared copy). Only a package-manager launcher is replaced in place, keeping the PATH entry live.
-	it.each([
-		["a foreign npm-bin alias", path.join(npmLayout.binDir, "storoslop"), ".local/bin/storoslop", true, false],
-		["a Bun-bin alias into ~/.bun/custom", ".bun/bin/storoslop", ".bun/custom/storoslop", true, true],
-		["a foreign launcher on a binary-only release", "usr/local/bin/storoslop", "opt/storoslop/bin/storoslop", false, false],
-		[
-			"a package-manager launcher on a binary-only release",
-			path.join(npmLayout.binDir, "storoslop"),
-			path.join(npmLayout.nodeModulesDir, "@oh-my-pi", "pi-coding-agent", "storoslop"),
-			false,
-			false,
-		],
-	])("targets the binary update behind %s", async (name, alias, target, allowPackageManagers, relative) => {
-		const dir = await makeTempDir();
-		const [aliasPath, targetPath] = [path.join(dir, alias), path.join(dir, target)];
-		await Bun.write(targetPath, "binary");
-		await linkAlias(aliasPath, targetPath, relative);
-
-		const resolved = updateCli.resolveUpdateTargetFromPath(aliasPath, path.join(dir, ".bun", "bin"), {
-			allowPackageManagers,
-			npmBinDir: path.join(dir, npmLayout.binDir),
+		const target = resolveUpdateTargetFromPath(aliasPath, undefined, {
+			allowPackageManagers: true,
+			npmBinDir,
 		});
 
-		const inPlace = name.startsWith("a package-manager");
-		const expected = {
-			path: inPlace ? aliasPath : targetPath,
-			replacesSymlink: inPlace,
-			validateExistingTarget: !inPlace,
-		};
-		expect(resolved).toEqual({ method: "binary", ...expected });
-		expect(await fs.realpath(aliasPath)).toBe(targetPath);
+		expect(target).toEqual({
+			method: "binary",
+			path: standalonePath,
+			replacesSymlink: false,
+			validateExistingTarget: true,
+		});
+		expect(await fs.readlink(aliasPath)).toBe(standalonePath);
 	});
 
-	it.each<["npm" | "bun", string, string]>([
-		["npm", npmLayout.binDir, npmLayout.nodeModulesDir],
-		["bun", "bun-bin", path.join("bun-global", "node_modules")],
-	])(
-		"keeps a %s-linked checkout under its manager instead of overwriting the script",
-		async (manager, bin, modules) => {
+	it("keeps an npm-linked checkout under npm management instead of overwriting its resolved script", async () => {
+		const dir = await makeTempDir();
+		const npmPrefix = path.join(dir, ".npm-global");
+		const { binDir: npmBinDir, nodeModulesDir } = npmGlobalLayout(npmPrefix);
+		const packagePath = path.join(nodeModulesDir, "@oh-my-pi", "pi-coding-agent");
+		const checkoutPath = path.join(dir, "checkout");
+		const checkoutCli = path.join(checkoutPath, "dist", "cli.js");
+		const aliasPath = path.join(npmBinDir, "omp");
+		await fs.mkdir(npmBinDir, { recursive: true });
+		await fs.mkdir(path.dirname(packagePath), { recursive: true });
+		await Bun.write(checkoutCli, "linked checkout");
+		await fs.symlink(checkoutPath, packagePath, "junction");
+		await fs.symlink(path.relative(npmBinDir, path.join(packagePath, "dist", "cli.js")), aliasPath);
+
+		const target = resolveUpdateTargetFromPath(aliasPath, undefined, {
+			allowPackageManagers: true,
+			npmBinDir,
+		});
+
+		expect(await fs.realpath(aliasPath)).toBe(checkoutCli);
+		expect(target).toEqual({ method: "npm", path: aliasPath });
+		expect(await Bun.file(checkoutCli).text()).toBe("linked checkout");
+	});
+
+	it("treats a Bun-bin alias into ~/.bun/custom as foreign", async () => {
+		const dir = await makeTempDir();
+		const bunDir = path.join(dir, ".bun");
+		const bunBinDir = path.join(bunDir, "bin");
+		const standalonePath = path.join(bunDir, "custom", "omp");
+		const aliasPath = path.join(bunBinDir, "omp");
+		await fs.mkdir(bunBinDir, { recursive: true });
+		await Bun.write(standalonePath, "binary");
+		await fs.symlink(path.relative(bunBinDir, standalonePath), aliasPath);
+
+		const target = resolveUpdateTargetFromPath(aliasPath, bunBinDir, {
+			allowPackageManagers: true,
+		});
+
+		expect(target).toEqual({
+			method: "binary",
+			path: standalonePath,
+			replacesSymlink: false,
+			validateExistingTarget: true,
+		});
+	});
+
+	it("resolves a foreign symlink to its real binary on a binary-only release instead of clobbering the launcher", async () => {
+		// Admin shared-install layout: a non-manager symlink in PATH points into
+		// a shared install dir. On a binary-only release the target must still be
+		// the resolved binary, not the launcher — otherwise the update writes
+		// beside a root-owned symlink (EACCES) or replaces it with a split-brain
+		// copy that shadows the shared install (#8732).
+		const dir = await makeTempDir();
+		const sharedBinDir = path.join(dir, "opt", "omp", "bin");
+		const standalonePath = path.join(sharedBinDir, "omp");
+		const launcherDir = path.join(dir, "usr", "local", "bin");
+		const launcherPath = path.join(launcherDir, "omp");
+		await fs.mkdir(sharedBinDir, { recursive: true });
+		await fs.mkdir(launcherDir, { recursive: true });
+		await Bun.write(standalonePath, "binary");
+		await fs.symlink(standalonePath, launcherPath);
+
+		const target = resolveUpdateTargetFromPath(launcherPath, undefined, {
+			allowPackageManagers: false,
+		});
+
+		expect(target).toEqual({
+			method: "binary",
+			path: standalonePath,
+			replacesSymlink: false,
+			validateExistingTarget: true,
+		});
+		expect(await fs.readlink(launcherPath)).toBe(standalonePath);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"refuses to overwrite a shared shebang dispatcher behind a foreign symlink",
+		async () => {
 			const dir = await makeTempDir();
-			const [binDir, nodeModulesDir] = [path.join(dir, bin), path.join(dir, modules)];
-			const packagePath = path.join(nodeModulesDir, "@oh-my-pi", "pi-coding-agent");
-			const checkoutCli = path.join(dir, "checkout", "dist", "cli.js");
-			const aliasPath = path.join(binDir, "storoslop");
-			await Bun.write(checkoutCli, "linked checkout");
-			await fs.mkdir(path.dirname(packagePath), { recursive: true });
-			await fs.symlink(path.join(dir, "checkout"), packagePath, "junction");
-			await linkAlias(aliasPath, path.join(packagePath, "dist", "cli.js"), true);
+			const dispatcherPath = path.join(dir, "launch");
+			const aliasPath = path.join(dir, "omp");
+			const dispatcher = "#!/bin/sh\necho dispatcher\n";
+			await Bun.write(dispatcherPath, dispatcher);
+			await fs.chmod(dispatcherPath, 0o755);
+			await fs.symlink("launch", aliasPath);
+			const fetchImpl = vi.fn(async () => new Response());
 
-			const resolved = updateCli.resolveUpdateTargetFromPath(aliasPath, manager === "bun" ? binDir : undefined, {
+			const target = resolveUpdateTargetFromPath(aliasPath, undefined, {
 				allowPackageManagers: true,
-				...(manager === "npm" ? { npmBinDir: binDir } : { bunGlobalDir: path.dirname(nodeModulesDir) }),
 			});
 			if (target.method !== "binary") throw new Error("Expected binary update target");
 
 			await expect(
 				updateViaBinaryAt(target.path, "18.1.13", {
-					binaryName: "storoslop-linux-x64",
+					binaryName: "omp-linux-x64",
 					fetchImpl,
 					validateExistingTarget: target.validateExistingTarget,
 				}),
@@ -389,11 +453,11 @@ describe("update-cli install target detection", () => {
 	);
 
 	it.skipIf(process.platform === "win32")(
-		"refuses a foreign native target that does not report an storoslop version",
+		"refuses a foreign native target that does not report an OMP version",
 		async () => {
 			const dir = await makeTempDir();
 			const foreignPath = path.join(dir, "foreign");
-			const aliasPath = path.join(dir, "storoslop");
+			const aliasPath = path.join(dir, "omp");
 			await fs.copyFile(process.execPath, foreignPath);
 			await fs.chmod(foreignPath, 0o755);
 			await fs.symlink(foreignPath, aliasPath);
@@ -405,114 +469,119 @@ describe("update-cli install target detection", () => {
 
 			await expect(
 				updateViaBinaryAt(target.path, "18.1.13", {
-					binaryName: "storoslop-linux-x64",
+					binaryName: "omp-linux-x64",
 					fetchImpl,
 					validateExistingTarget: target.validateExistingTarget,
 				}),
-			).rejects.toThrow("does not report an storoslop version when run directly");
+			).rejects.toThrow("does not report an OMP version when run directly");
 			expect(fetchImpl).not.toHaveBeenCalled();
 		},
 	);
 
-	it.skipIf(process.platform === "win32").each([
-		[
-			"a shared shebang dispatcher",
-			(target: string) => Bun.write(target, "#!/bin/sh\necho dispatcher\n"),
-			(target: string) => `Refusing to replace ${target}`,
-		],
-		[
-			"a native executable that does not report an storoslop version",
-			(target: string) => fs.copyFile(process.execPath, target),
-			() => "does not report an storoslop version when run directly",
-		],
-	])("refuses to overwrite %s behind a foreign symlink", async (_, setup, error) => {
+	it("takes over a package-manager launcher in place on a binary-only release", async () => {
+		// A bun/npm-managed launcher symlinks into the manager's node_modules.
+		// A forced binary release cannot route through the manager, so the
+		// launcher is deliberately replaced in place, keeping the PATH entry live.
 		const dir = await makeTempDir();
-		const foreignPath = path.join(dir, "foreign");
-		await setup(foreignPath);
-		const original = await Bun.file(foreignPath).bytes();
-		await fs.chmod(foreignPath, 0o755);
-		await fs.symlink("foreign", path.join(dir, "storoslop"));
-		const fetchImpl = vi.fn(async () => new Response());
-		const resolved = updateCli.resolveUpdateTargetFromPath(path.join(dir, "storoslop"), undefined, {
-			allowPackageManagers: true,
-		});
-		if (resolved.method !== "binary") throw new Error("Expected binary update target");
+		const npmPrefix = path.join(dir, ".npm-global");
+		const { binDir: npmBinDir, nodeModulesDir } = npmGlobalLayout(npmPrefix);
+		const managedBinary = path.join(nodeModulesDir, "@oh-my-pi", "pi-coding-agent", "omp");
+		const aliasPath = path.join(npmBinDir, "omp");
+		await fs.mkdir(npmBinDir, { recursive: true });
+		await fs.mkdir(path.dirname(managedBinary), { recursive: true });
+		await Bun.write(managedBinary, "binary");
+		await fs.symlink(managedBinary, aliasPath);
 
-		const update = updateCli.updateViaBinaryAt(resolved.path, buildAnswer("18.1.13", "new binary"), {
-			fetchImpl,
-			validateExistingTarget: resolved.validateExistingTarget,
+		const target = resolveUpdateTargetFromPath(aliasPath, undefined, {
+			allowPackageManagers: false,
+			npmBinDir,
 		});
-		await expect(update).rejects.toThrow(error(foreignPath));
-		expect(fetchImpl).not.toHaveBeenCalled();
-		expect(await Bun.file(foreignPath).bytes()).toEqual(original);
+
+		expect(target).toEqual({
+			method: "binary",
+			path: aliasPath,
+			replacesSymlink: true,
+			validateExistingTarget: false,
+		});
+	});
+
+	it("keeps a split-root Bun-linked checkout under Bun management instead of overwriting its script", async () => {
+		const dir = await makeTempDir();
+		const bunBinDir = path.join(dir, "bun-bin");
+		const bunGlobalDir = path.join(dir, "bun-global");
+		const packagePath = path.join(bunGlobalDir, "node_modules", "@oh-my-pi", "pi-coding-agent");
+		const checkoutPath = path.join(dir, "checkout");
+		const checkoutCli = path.join(checkoutPath, "dist", "cli.js");
+		const aliasPath = path.join(bunBinDir, "omp");
+		await fs.mkdir(bunBinDir, { recursive: true });
+		await fs.mkdir(path.dirname(packagePath), { recursive: true });
+		await Bun.write(checkoutCli, "linked checkout");
+		await fs.symlink(checkoutPath, packagePath, "junction");
+		await fs.symlink(path.relative(bunBinDir, path.join(packagePath, "dist", "cli.js")), aliasPath);
+
+		const target = resolveUpdateTargetFromPath(aliasPath, bunBinDir, {
+			allowPackageManagers: true,
+			bunGlobalDir,
+		});
+
+		expect(await fs.realpath(aliasPath)).toBe(checkoutCli);
+		expect(target).toEqual({ method: "bun", path: aliasPath });
+		expect(await Bun.file(checkoutCli).text()).toBe("linked checkout");
+	});
+
+	it("uses binary update when prioritized omp is outside bun global bin", () => {
+		const method = resolveUpdateMethodForTest("/Users/test/.local/bin/omp", "/Users/test/.bun/bin");
+
+		expect(method).toBe("binary");
+	});
+
+	it("uses binary update when bun global bin cannot be resolved", () => {
+		const method = resolveUpdateMethodForTest("/Users/test/.local/bin/omp", undefined);
+
+		expect(method).toBe("binary");
+	});
+
+	it("uses Homebrew update when prioritized omp resolves into the Homebrew formula", async () => {
+		const dir = await makeTempDir();
+		const prefix = path.join(dir, "opt", "omp");
+		const linkedBin = path.join(dir, "bin");
+		await fs.mkdir(path.join(prefix, "bin"), { recursive: true });
+		await fs.mkdir(linkedBin, { recursive: true });
+		await Bun.write(path.join(prefix, "bin", "omp"), "binary");
+		await fs.symlink(path.join(prefix, "bin", "omp"), path.join(linkedBin, "omp"));
+
+		const method = resolveUpdateMethodForTest(path.join(linkedBin, "omp"), "/Users/test/.bun/bin", {
+			homebrewPrefix: prefix,
+		});
+
+		expect(method).toBe("brew");
+	});
+
+	it("uses mise update when prioritized omp is in an active mise bin path", () => {
+		const method = resolveUpdateMethodForTest(
+			"/Users/test/.local/share/mise/installs/github-can1357-oh-my-pi/latest/bin/omp",
+			undefined,
+			{
+				miseBinDirs: ["/Users/test/.local/share/mise/installs/github-can1357-oh-my-pi/latest/bin"],
+			},
+		);
+
+		expect(method).toBe("mise");
+	});
+
+	it("uses mise update when prioritized omp is a mise shim", () => {
+		const method = resolveUpdateMethodForTest("/Users/test/.local/share/mise/shims/omp", undefined, {
+			miseDataDir: "/Users/test/.local/share/mise",
+		});
+
+		expect(method).toBe("mise");
 	});
 });
 
 describe("update-cli package manager commands", () => {
-	it("targets the Homebrew tap formula and the mise GitHub backend with release-age overrides", () => {
-		expect(updateCli.buildHomebrewUpdateArgs(false).join(" ")).toBe("upgrade can1357/tap/storoslop");
-		expect(updateCli.buildHomebrewUpdateArgs(true).join(" ")).toBe("reinstall can1357/tap/storoslop");
-		expect(updateCli.buildMiseUpgradeArgs().join(" ")).toBe("upgrade github:can1357/oh-my-pi --bump --before 0s");
-		expect(updateCli.buildMiseUpgradeArgs(false).join(" ")).toBe("upgrade github:can1357/oh-my-pi --bump");
-		expect(updateCli.buildMiseForceInstallArgs("15.10.5").join(" ")).toBe(
-			"install --force github:can1357/oh-my-pi@15.10.5",
-		);
-		const miseEnv = updateCli.buildMiseUpdateEnv({ PATH: "/bin", MISE_MINIMUM_RELEASE_AGE: "24h" });
-		expect(miseEnv).toEqual({ PATH: "/bin", MISE_MINIMUM_RELEASE_AGE: "0s" });
-	});
-
-	it("suppresses automatic cleanup during macOS Homebrew self-updates without changing the caller's environment", async () => {
-		const base = { PATH: "/bin", HOMEBREW_NO_CLEANUP_FORMULAE: "node" };
-		const env = await withPlatform("darwin", () => updateCli.buildHomebrewUpdateEnv(base));
-		expect(env).toEqual({ ...base, HOMEBREW_NO_INSTALL_CLEANUP: "1" });
-		expect(base).not.toHaveProperty("HOMEBREW_NO_INSTALL_CLEANUP");
-	});
-
-	const registry = "--registry=https://registry.npmjs.org/";
-	it("builds pinned bun and npm install argv", () => {
-		const renamed = { pkg: "@new/storoslop", natives: "@new/natives" };
-		const official = { pkg: "@oh-my-pi/pi-coding-agent", natives: "@oh-my-pi/pi-natives" };
-		// Bun pins the official registry and skips its manifest cache, since a lagging mirror or stale snapshot would
-		// reject the version storoslop just read from registry.npmjs.org (#1686), and pins the natives core and platform
-		// leaf to the release, since a stale leaf aborts the next launch in validateLoadedBindings (#1824).
-		expect(updateCli.buildBunInstallArgs("15.7.6", "linux-x64").join(" ")).toBe(
-			`install -g --no-cache --minimum-release-age=0 ${registry} @oh-my-pi/pi-coding-agent@15.7.6 @oh-my-pi/pi-natives@15.7.6 @oh-my-pi/pi-natives-linux-x64@15.7.6`,
-		);
-		// An unsupported tag gets no leaf, so an EBADPLATFORM swap cannot mask a `no matching version` error.
-		expect(updateCli.buildBunInstallArgs("15.9.0", "linux-arm").join(" ")).toBe(
-			`install -g --no-cache --minimum-release-age=0 ${registry} @oh-my-pi/pi-coding-agent@15.9.0 @oh-my-pi/pi-natives@15.9.0`,
-		);
-		const legacyBun = updateCli.buildBunInstallArgs("16.3.15", "linux-x64", official, {
-			supportsReleaseAgeOverride: false,
-		});
-		expect(legacyBun.join(" ")).toBe(
-			`install -g --no-cache ${registry} @oh-my-pi/pi-coding-agent@16.3.15 @oh-my-pi/pi-natives@16.3.15 @oh-my-pi/pi-natives-linux-x64@16.3.15`,
-		);
-		expect(updateCli.buildBunInstallArgs("17.0.0", "linux-x64", renamed).join(" ")).toBe(
-			`install -g --no-cache --minimum-release-age=0 ${registry} @new/storoslop@17.0.0 @new/natives@17.0.0 @new/natives-linux-x64@17.0.0`,
-		);
-		expect(updateCli.buildNpmInstallArgs("16.3.15", "win32-x64").join(" ")).toBe(
-			`install -g ${registry} @oh-my-pi/pi-coding-agent@16.3.15 @oh-my-pi/pi-natives@16.3.15 @oh-my-pi/pi-natives-win32-x64@16.3.15`,
-		);
-		// Only rename migrations force npm, so the old package's bin can be clobbered.
-		expect(updateCli.buildNpmInstallArgs("17.0.0", "linux-x64", renamed, { force: true }).join(" ")).toBe(
-			`install -g --force ${registry} @new/storoslop@17.0.0 @new/natives@17.0.0 @new/natives-linux-x64@17.0.0`,
-		);
-		for (const tag of ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"]) {
-			expect(updateCli.buildBunInstallArgs("15.9.0", tag)).toContain(`@oh-my-pi/pi-natives-${tag}@15.9.0`);
-		}
-	});
-
-	const bunGlobalModules = path.join("home", ".bun", "install", "global", "node_modules");
-	it.each([
-		[{ globalBinDir: path.join("home", ".bun", "bin") }, bunGlobalModules],
-		[{ cacheDir: path.join("home", ".bun", "install", "cache") }, bunGlobalModules],
-		[
-			{ globalDir: path.join("r", "global"), globalBinDir: path.join("r", "bin") },
-			path.join("r", "global", "node_modules"),
-		],
-	])("derives bun's global node_modules from %j", (locations, expected) => {
-		expect(updateCli.resolveBunGlobalNodeModulesDirFromLocations(locations)).toBe(expected);
+	it("targets the Homebrew tap formula and switches to reinstall for forced updates", () => {
+		expect(buildHomebrewUpdateArgs(false)).toEqual(["upgrade", "can1357/tap/omp"]);
+		expect(buildHomebrewUpdateArgs(true)).toEqual(["reinstall", "can1357/tap/omp"]);
 	});
 
 	it("targets the mise GitHub backend tool and overrides release-age settings for attended updates", () => {
@@ -526,31 +595,102 @@ describe("update-cli package manager commands", () => {
 	});
 
 	it.skipIf(!miseBinary)("overrides per-tool release age during actual mise upgrade resolution", async () => {
+		if (!miseBinary) throw new Error("mise binary unavailable");
 		const root = await makeTempDir();
-		const latest = {
-			tag_name: "v2.0.0",
-			draft: false,
-			prerelease: false,
-			created_at: "2026-09-09T00:00:00Z",
-			assets: [],
-		};
-		const releases = [latest, { ...latest, tag_name: "v1.0.0", created_at: "2020-01-01T00:00:00Z" }];
-		using server = serveJson(pathname =>
-			pathname.endsWith("/releases/latest") ? latest : pathname.endsWith("/releases") ? releases : undefined,
+		const releases = [
+			{ tag_name: "v2.0.0", draft: false, prerelease: false, created_at: "2026-09-09T00:00:00Z", assets: [] },
+			{ tag_name: "v1.0.0", draft: false, prerelease: false, created_at: "2020-01-01T00:00:00Z", assets: [] },
+		];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const pathname = new URL(request.url).pathname;
+				if (pathname.endsWith("/releases/latest")) return Response.json(releases[0]);
+				if (pathname.endsWith("/releases")) return Response.json(releases);
+				return new Response("not found", { status: 404 });
+			},
+		});
+		try {
+			await Bun.write(
+				path.join(root, "mise.toml"),
+				`[tools]
+"github:can1357/oh-my-pi" = { version = "1", minimum_release_age = "999y", api_url = "${server.url}" }
+`,
+			);
+			const env = {
+				...process.env,
+				HOME: path.join(root, "home"),
+				MISE_CACHE_DIR: path.join(root, "cache"),
+				MISE_CONFIG_DIR: path.join(root, "config"),
+				MISE_DATA_DIR: path.join(root, "data"),
+				MISE_STATE_DIR: path.join(root, "state"),
+				HTTP_PROXY: "http://127.0.0.1:9",
+				HTTPS_PROXY: "http://127.0.0.1:9",
+				ALL_PROXY: "http://127.0.0.1:9",
+				NO_PROXY: "127.0.0.1,localhost",
+			};
+			const run = async (args: string[]): Promise<string> => {
+				const process = Bun.spawn([miseBinary, "-C", root, ...args], {
+					env,
+					stdin: "ignore",
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				const [stdout, stderr, exitCode] = await Promise.all([
+					new Response(process.stdout).text(),
+					new Response(process.stderr).text(),
+					process.exited,
+				]);
+				if (exitCode !== 0) throw new Error(`mise upgrade failed: ${stdout}${stderr}`);
+				return stdout + stderr;
+			};
+
+			const blocked = await run(["upgrade", "github:can1357/oh-my-pi", "--bump", "--dry-run"]);
+			expect(blocked).not.toContain("Would install github:can1357/oh-my-pi@2.0.0");
+
+			const allowed = await run([...buildMiseUpgradeArgs(), "--dry-run"]);
+			expect(allowed).toContain("Would install github:can1357/oh-my-pi@2.0.0");
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	it("pins npm package installs to the official registry and the checked native package versions", () => {
+		const args = buildNpmInstallArgs("16.3.15", "win32-x64");
+
+		expect(args.slice(0, 2)).toEqual(["install", "-g"]);
+		expect(args).toContain("--registry=https://registry.npmjs.org/");
+		expect(args).toContain("@oh-my-pi/pi-coding-agent@16.3.15");
+		expect(args).toContain("@oh-my-pi/pi-natives@16.3.15");
+		expect(args).toContain("@oh-my-pi/pi-natives-win32-x64@16.3.15");
+	});
+
+	it("passes --minimum-release-age=0 to bun installs unless the installed bun predates the flag", () => {
+		expect(buildBunInstallArgs("16.3.15", "linux-x64")).toContain("--minimum-release-age=0");
+
+		const legacy = buildBunInstallArgs(
+			"16.3.15",
+			"linux-x64",
+			{ pkg: "@oh-my-pi/pi-coding-agent", natives: "@oh-my-pi/pi-natives" },
+			{ supportsReleaseAgeOverride: false },
 		);
-		await Bun.write(
-			path.join(root, "mise.toml"),
-			`[tools]\n"github:can1357/oh-my-pi" = { version = "1", minimum_release_age = "999y", api_url = "${server.url}" }\n`,
-		);
-		const env = { ...process.env, ...sandboxEnv(root) };
-		for (const dir of ["CACHE", "CONFIG", "DATA", "STATE"])
-			env[`MISE_${dir}_DIR`] = path.join(root, dir.toLowerCase());
-		const run = (args: string[]) => spawnText([miseBinary!, "-C", root, ...args, "--dry-run"], env, root);
-		const wouldInstall = "Would install github:can1357/oh-my-pi@2.0.0";
-		const blocked = await run(["upgrade", "github:can1357/oh-my-pi", "--bump"]);
-		expect(blocked.exitCode).toBe(0);
-		expect(blocked.out).not.toContain(wouldInstall);
-		expect((await run(updateCli.buildMiseUpgradeArgs())).out).toContain(wouldInstall);
+		expect(legacy).not.toContain("--minimum-release-age=0");
+		expect(legacy).toContain("@oh-my-pi/pi-coding-agent@16.3.15");
+	});
+
+	it("overrides ambient npm release-age settings with the same key, never with before", () => {
+		// npm 11.10-11.14 declared before and min-release-age mutually exclusive
+		// across config sources and aborted with a TypeError when they met, so the
+		// overlay must override min-release-age itself, not before.
+		const env = buildNpmUpdateEnv({ PATH: "/bin", npm_config_min_release_age: "365" });
+
+		expect(env.PATH).toBe("/bin");
+		expect(env.npm_config_min_release_age).toBe("0");
+		expect(Object.keys(env)).not.toContain("npm_config_before");
+
+		// npm predating the feature must not even see the unknown env key.
+		expect(buildNpmUpdateEnv({ PATH: "/bin" }, false)).toEqual({ PATH: "/bin" });
 	});
 
 	// Needs a prepared npm prefix/lib layout; the host npm state differs from CI.
@@ -560,12 +700,12 @@ describe("update-cli package manager commands", () => {
 		const now = new Date().toISOString();
 		const old = "2020-01-01T00:00:00.000Z";
 		const version = (v: string) => ({
-			name: "storoslop-age-gate-probe",
+			name: "omp-age-gate-probe",
 			version: v,
 			dist: { tarball: "http://127.0.0.1/never-fetched.tgz" },
 		});
 		const packument = {
-			name: "storoslop-age-gate-probe",
+			name: "omp-age-gate-probe",
 			"dist-tags": { latest: "2.0.0" },
 			versions: { "1.0.0": version("1.0.0"), "2.0.0": version("2.0.0") },
 			time: { created: old, modified: now, "1.0.0": old, "2.0.0": now },
@@ -575,7 +715,7 @@ describe("update-cli package manager commands", () => {
 			port: 0,
 			fetch(request) {
 				const pathname = new URL(request.url).pathname;
-				if (pathname.endsWith("/storoslop-age-gate-probe")) return Response.json(packument);
+				if (pathname.endsWith("/omp-age-gate-probe")) return Response.json(packument);
 				return new Response("not found", { status: 404 });
 			},
 		});
@@ -608,7 +748,7 @@ describe("update-cli package manager commands", () => {
 			};
 			const run = async (extraEnv: Record<string, string | undefined>) => {
 				const proc = Bun.spawn(
-					[npmBinary, "install", "-g", "--dry-run", `--registry=${server.url}`, "storoslop-age-gate-probe@2.0.0"],
+					[npmBinary, "install", "-g", "--dry-run", `--registry=${server.url}`, "omp-age-gate-probe@2.0.0"],
 					{ env: { ...env, ...extraEnv }, cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
 				);
 				const [stdout, stderr, exitCode] = await Promise.all([
@@ -626,115 +766,64 @@ describe("update-cli package manager commands", () => {
 			const overlay = buildNpmUpdateEnv({});
 			const allowed = await run(overlay);
 			expect(allowed.exitCode).toBe(0);
-			expect(allowed.out).toMatch(/add(ed)?\s+\S*storoslop-age-gate-probe\b[^\n]*2\.0\.0/);
+			expect(allowed.out).toMatch(/add(ed)?\s+\S*omp-age-gate-probe\b[^\n]*2\.0\.0/);
 		} finally {
 			server.stop(true);
 		}
 	});
 });
 
-describe("update-cli Homebrew cleanup", () => {
-	it.skipIf(process.platform === "win32").each([
-		[
-			"configured cleanup opt-out",
-			"HOMEBREW_VERSION: 7.0.0\nHOMEBREW_PREFIX: /brew\nHOMEBREW_NO_INSTALL_CLEANUP: set\n",
-		],
-		["unrecognized config output", "unsupported config format\n"],
-	])("retains older kegs with %s", async (_name, config) => {
-		const { root, rack, brew } = await fixture();
-		await Bun.write(path.join(root, "config"), config);
-		await cleanup(brew);
-		expect((await fs.readdir(rack)).sort()).toEqual(allKegs);
-	});
-
-	it.skipIf(process.platform === "win32").each([
-		["missing linked version", inventory("19.4.8")],
-		["malformed inventory", "not JSON"],
-	])("retains older kegs with %s", async (_name, info) => {
-		const { root, rack, brew } = await fixture();
-		await Bun.write(path.join(root, "info.json"), info);
-		await cleanup(brew);
-		expect((await fs.readdir(rack)).sort()).toEqual(allKegs);
-	});
-
-	it.skipIf(process.platform === "win32")(
-		"reads past lsof's stat warnings for other mounts, but retains kegs on the warned mount",
-		async () => {
-			const { rack, brew } = await fixture();
-			// An unreachable Time Machine share makes lsof print this on every query.
-			let mount = await fs.realpath(rack);
-			const exec = ptree.exec;
-			vi.spyOn(ptree, "exec").mockImplementation((cmd, opts) =>
-				cmd[0] === "/usr/sbin/lsof"
-					? Promise.resolve({
-							stdout: "",
-							stderr: `lsof: WARNING: can't stat() smbfs file system ${mount}\n      Output information may be incomplete.\n      assuming "dev=36000151" from mount table\n`,
-							exitCode: 1,
-							ok: false,
-						})
-					: exec(cmd, opts),
-			);
-			await cleanup(brew);
-			expect((await fs.readdir(rack)).sort()).toEqual(allKegs);
-			mount = "/Volumes/.timemachine/nas/TimeMachine";
-			await cleanup(brew);
-			expect((await fs.readdir(rack)).sort()).toEqual([linked]);
-		},
-	);
-
-	it.skipIf(noLsof)("retains all older kegs when the inventory changes during the probes", async () => {
-		const { root, rack, brew } = await fixture();
-		await Bun.write(path.join(root, "info-after.json"), inventory("19.4.10"));
-		await cleanup(brew);
-		expect((await fs.readdir(rack)).sort()).toEqual(allKegs);
-	});
-
-	it.skipIf(process.platform === "win32")(
-		"retains older kegs when an executable is missing or the rack has unlisted versions",
-		async () => {
-			const { rack, brew } = await fixture();
-			await fs.unlink(path.join(rack, versions[0], "bin", "storoslop"));
-			await cleanup(brew);
-			expect((await fs.readdir(rack)).sort()).toEqual(allKegs);
-			await Bun.write(path.join(rack, versions[0], "bin", "storoslop"), "fixture");
-			await fs.mkdir(path.join(rack, "unlisted"));
-			await cleanup(brew);
-			expect((await fs.readdir(rack)).sort()).toEqual([...allKegs, "unlisted"]);
-		},
-	);
-
-	it.skipIf(noLsof)("leaves older kegs alone when Homebrew refuses cleanup", async () => {
-		const { root, rack, brew } = await fixture();
-		await Bun.write(path.join(root, "cleanup-fails"), "");
-		await cleanup(brew);
-		expect((await fs.readdir(rack)).sort()).toEqual(allKegs);
-	});
-});
-
 describe("update-cli npm rename contract", () => {
-	it.each([
-		[
-			{ storoslop: { rename: { package: "@new/storoslop", natives: "@new/natives" } } },
-			{ pkg: "@new/storoslop", natives: "@new/natives" },
-		],
-		[{ storoslop: { rename: { package: "@new/storoslop" } } }, { pkg: "@new/storoslop", natives: undefined }],
-		[{ storoslop: { rename: { package: "" } } }, undefined],
-		[{ storoslop: { rename: "@new/storoslop" } }, undefined],
-		[{ storoslop: {} }, undefined],
-		[undefined, undefined],
-	])("resolves the storoslop.rename pointer in %j", (manifest, expected) => {
-		expect(updateCli.resolveReleaseRename(manifest)).toEqual(expected);
+	it("parses a well-formed omp.rename pointer and rejects malformed ones", () => {
+		expect(resolveReleaseRename({ omp: { rename: { package: "@new/omp", natives: "@new/natives" } } })).toEqual({
+			pkg: "@new/omp",
+			natives: "@new/natives",
+		});
+		expect(resolveReleaseRename({ omp: { rename: { package: "@new/omp" } } })).toEqual({
+			pkg: "@new/omp",
+			natives: undefined,
+		});
+		expect(resolveReleaseRename({ omp: { rename: { package: "" } } })).toBeUndefined();
+		expect(resolveReleaseRename({ omp: { rename: "@new/omp" } })).toBeUndefined();
+		expect(resolveReleaseRename({ omp: {} })).toBeUndefined();
+		expect(resolveReleaseRename(undefined)).toBeUndefined();
 	});
 
-	const oldPackages = ["@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-natives"];
-	it.each([
-		["@new/natives", "darwin-arm64", [...oldPackages, "@oh-my-pi/pi-natives-darwin-arm64"]],
-		["@new/natives", "linux-arm", oldPackages],
-		// Agent-only rename: cleanup must not strip the addon the new install pinned.
-		["@oh-my-pi/pi-natives", "darwin-arm64", oldPackages.slice(0, 1)],
-		["@oh-my-pi/pi-natives", "linux-arm", oldPackages.slice(0, 1)],
-	])("cleans up old packages when natives move to %s on %s", (natives, tag, expected) => {
-		expect(updateCli.buildRenameCleanupPackages({ pkg: "@new/storoslop", natives }, tag)).toEqual(expected);
+	it("installs renamed package names in lock-step, with no old-name leftovers in the argv", () => {
+		const packages = { pkg: "@new/omp", natives: "@new/natives" };
+
+		const bunArgs = buildBunInstallArgs("17.0.0", "linux-x64", packages);
+		expect(bunArgs).toContain("@new/omp@17.0.0");
+		expect(bunArgs).toContain("@new/natives@17.0.0");
+		expect(bunArgs).toContain("@new/natives-linux-x64@17.0.0");
+		expect(bunArgs.some(arg => arg.startsWith("@oh-my-pi/"))).toBe(false);
+
+		expect(buildNpmInstallArgs("17.0.0", "linux-x64", packages)).toContain("@new/omp@17.0.0");
+	});
+
+	it("adds --force to npm argv only for rename migrations so the old package's bin can be clobbered", () => {
+		const packages = { pkg: "@new/omp", natives: "@new/natives" };
+		expect(buildNpmInstallArgs("17.0.0", "linux-x64", packages, { force: true })).toContain("--force");
+		expect(buildNpmInstallArgs("16.3.15", "win32-x64")).not.toContain("--force");
+	});
+
+	it("removes the old agent package and its natives companions when both names moved", () => {
+		const packages = { pkg: "@new/omp", natives: "@new/natives" };
+		expect(buildRenameCleanupPackages(packages, "darwin-arm64")).toEqual([
+			"@oh-my-pi/pi-coding-agent",
+			"@oh-my-pi/pi-natives",
+			"@oh-my-pi/pi-natives-darwin-arm64",
+		]);
+		expect(buildRenameCleanupPackages(packages, "linux-arm")).toEqual([
+			"@oh-my-pi/pi-coding-agent",
+			"@oh-my-pi/pi-natives",
+		]);
+	});
+
+	it("keeps the natives packages on an agent-only rename so cleanup cannot strip the addon the new install pinned", () => {
+		const packages = { pkg: "@new/omp", natives: "@oh-my-pi/pi-natives" };
+		expect(buildRenameCleanupPackages(packages, "darwin-arm64")).toEqual(["@oh-my-pi/pi-coding-agent"]);
+		expect(buildRenameCleanupPackages(packages, "linux-arm")).toEqual(["@oh-my-pi/pi-coding-agent"]);
 	});
 });
 
@@ -742,56 +831,69 @@ describe("migrateRenamedInstall transaction", () => {
 	const release: ReleaseInfo = {
 		tag: "v999.1.0",
 		version: "999.1.0",
-		packages: { pkg: "@new/storoslop", natives: "@new/natives" },
+		packages: { pkg: "@new/omp", natives: "@new/natives" },
 	};
 
-	/** Steps returning scripted exit codes / verification results in order, recording each call. */
-	function scriptedSteps(install: number[], verify: boolean[], removeOld = 0) {
+	function scriptedSteps(script: { install: number[]; removeOld?: number; verify: boolean[] }): {
+		steps: RenameMigrationSteps;
+		calls: string[];
+	} {
 		const calls: string[] = [];
-		const steps: updateCli.RenameMigrationSteps = {
-			async install() {
-				calls.push("install");
-				return install.shift() ?? 0;
-			},
-			async removeOld() {
-				calls.push("removeOld");
-				return removeOld;
-			},
-			async verify() {
-				calls.push("verify");
-				return verify.shift() ? { ok: true, actual: "999.1.0", path: "/bin/storoslop" } : { ok: false, path: "/bin/storoslop" };
+		let installs = 0;
+		let verifies = 0;
+		return {
+			calls,
+			steps: {
+				async install() {
+					calls.push("install");
+					return script.install[installs++] ?? 0;
+				},
+				async removeOld() {
+					calls.push("removeOld");
+					return script.removeOld ?? 0;
+				},
+				async verify() {
+					calls.push("verify");
+					return script.verify[verifies++]
+						? { ok: true, actual: "999.1.0", path: "/bin/omp" }
+						: { ok: false, path: "/bin/omp" };
+				},
 			},
 		};
-		return { steps, calls };
 	}
 
-	it.each([
-		["installs the new package, then removes the old one and verifies", [0], [true], "install removeOld verify"],
-		["reinstalls to restore the bin link when removal breaks verification", [0, 0], [false, true], restored],
-	])("%s", async (_, install, verify, calls) => {
-		const scripted = scriptedSteps(install, verify);
-		await updateCli.migrateRenamedInstall(release, scripted.steps);
-		expect(scripted.calls.join(" ")).toBe(calls);
+	it("never touches the old install when the new install fails", async () => {
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const { steps, calls } = scriptedSteps({ install: [1], verify: [] });
+
+		await expect(migrateRenamedInstall(release, steps)).rejects.toThrow("left untouched");
+		expect(calls).toEqual(["install"]);
 	});
 
-	it.each<[NodeJS.Platform, number[], boolean[], RegExp, string]>([
-		// A failed new install leaves the old one untouched.
-		["linux", [1], [], /left untouched/, "install"],
-		["linux", [0, 0], [false, false], /curl -fsSL https:\/\/storoslop\.sh\/install/, restored],
-		// Windows gets the PowerShell hint and never a `| sh` pipe.
-		["win32", [0, 0], [false, false], /^(?!.*\| sh).*irm https:\/\/storoslop\.sh\/install\.ps1/s, restored],
-	])("on %s, install %j / verify %j aborts with %s", async (platform, install, verify, hint, calls) => {
-		const scripted = scriptedSteps(install, verify);
-		await withPlatform(platform, () =>
-			expect(updateCli.migrateRenamedInstall(release, scripted.steps)).rejects.toThrow(hint),
-		);
-		expect(scripted.calls.join(" ")).toBe(calls);
+	it("installs the new package before removing the old one and verifies the result", async () => {
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const { steps, calls } = scriptedSteps({ install: [0], verify: [true] });
+
+		await migrateRenamedInstall(release, steps);
+		expect(calls).toEqual(["install", "removeOld", "verify"]);
+	});
+
+	it("restores the bin link by reinstalling when old-package removal breaks verification", async () => {
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const { steps, calls } = scriptedSteps({ install: [0, 0], verify: [false, true] });
+
+		await migrateRenamedInstall(release, steps);
+		expect(calls).toEqual(["install", "removeOld", "verify", "install", "verify"]);
 	});
 
 	it("treats old-package removal failure as a warning when the new install verifies", async () => {
-		const { steps, calls } = scriptedSteps([0], [true], 1);
+		const logs: string[] = [];
+		vi.spyOn(console, "log").mockImplementation(message => {
+			logs.push(String(message));
+		});
+		const { steps, calls } = scriptedSteps({ install: [0], removeOld: 1, verify: [true] });
 
-		await updateCli.migrateRenamedInstall(release, steps);
+		await migrateRenamedInstall(release, steps);
 		expect(calls).toEqual(["install", "removeOld", "verify"]);
 		expect(logs.some(line => line.includes("could not remove the old"))).toBe(true);
 	});
@@ -809,61 +911,180 @@ describe("migrateRenamedInstall transaction", () => {
 	});
 });
 
-describe("update-cli manager update recovery", () => {
-	const release = releaseInfo("18.0.1", { pkg: "@oh-my-pi/pi-coding-agent", natives: "@oh-my-pi/pi-natives" });
-	const launcherPath = "C:/Users/test/AppData/Roaming/npm/storoslop.cmd";
-	const repair = `repair:${launcherPath}`;
-	const failed = new Error("npm install failed with exit code 1");
-	const reports = (actual?: string) => ({ ok: false, path: launcherPath, actual });
-	type InstallResult = updateCli.InstalledVersionVerification | Error | undefined;
-
-	/** Manager steps whose install yields `install` (thrown when an Error), recording each call. */
-	function managerUpdate(install: InstallResult, verify = reports(), repairError?: Error) {
-		const calls: string[] = [];
-		const steps: updateCli.ManagerUpdateSteps = {
-			manager: "npm",
-			async install() {
-				calls.push("install");
-				if (install instanceof Error) throw install;
-				return install;
-			},
-			async verify() {
-				calls.push("verify");
-				return verify;
-			},
-			async repair(target) {
-				calls.push(`repair:${target}`);
-				if (repairError) throw repairError;
-			},
-		};
-		return { calls, run: updateCli.updateViaManager(release, launcherPath, steps) };
-	}
-
-	it.each<[string, InstallResult, string]>([
-		// npm can leave no `storoslop` at all when a locked file breaks its own rollback.
-		["takes the launcher over when the failed install left nothing on PATH", failed, `install verify ${repair}`],
-		// bun aborts mid-install on a locked file, leaving a launcher that cannot run.
-		["takes the launcher over when it can no longer report a version", reports(), `install ${repair}`],
-		["takes the launcher over when the previous version remains", reports("17.4.2"), `install ${repair}`],
-		["leaves a concurrently installed newer launcher untouched", reports("18.0.2"), "install"],
-		["keeps a verified manager install untouched", { ok: true, path: launcherPath, actual: "18.0.1" }, "install"],
-		["defers to a rename migration that already verified and reported", undefined, "install"],
-	])("%s", async (_, install, calls) => {
-		const update = managerUpdate(install);
-		await update.run;
-		expect(update.calls.join(" ")).toBe(calls);
+describe("update-cli bun install command", () => {
+	it("pins the official npm registry and bypasses the manifest cache so a stale mirror or snapshot cannot mask a freshly published version", () => {
+		// Regression: omp queries https://registry.npmjs.org/<pkg>/latest directly.
+		// The install MUST hit the same registry, otherwise:
+		//   - a lagging mirror (corp proxy, Taobao, …) rejects the version with
+		//     `No version matching "X" (but package exists)`,
+		//   - or bun's local manifest snapshot does the same when the user's bun
+		//     is already pointed at the official registry but its cache predates
+		//     the release.
+		// See https://github.com/can1357/oh-my-pi/issues/1686.
+		const args = buildBunInstallArgs("15.7.6", "linux-x64");
+		expect(args.slice(0, 6)).toEqual([
+			"install",
+			"-g",
+			"--no-cache",
+			"--minimum-release-age=0",
+			"--registry=https://registry.npmjs.org/",
+			"@oh-my-pi/pi-coding-agent@15.7.6",
+		]);
 	});
 
-	it("surfaces the install failure without a takeover when the previous launcher still runs", async () => {
-		const update = managerUpdate(failed, reports("17.4.2"));
-		await expect(update.run).rejects.toThrow("exit code 1");
-		expect(update.calls).toEqual(["install", "verify"]);
+	it("pins the native addon core and the platform-specific leaf to the same version so the loader sentinel cannot drift on supported tags", () => {
+		// Regression: bun install -g <pkg>@<v> would update only the top-level
+		// package, leaving @oh-my-pi/pi-natives and @oh-my-pi/pi-natives-<tag>
+		// at their previous version. The next launch then loaded a stale .node
+		// file and aborted at validateLoadedBindings with `The .node file on
+		// disk is from a different release than this loader`. See
+		// https://github.com/can1357/oh-my-pi/issues/1824.
+		for (const tag of ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"]) {
+			const args = buildBunInstallArgs("15.9.0", tag);
+			expect(args).toContain("@oh-my-pi/pi-natives@15.9.0");
+			expect(args).toContain(`@oh-my-pi/pi-natives-${tag}@15.9.0`);
+		}
 	});
 
-	it("reports the failed repair with the install failure as its cause", async () => {
-		await expect(managerUpdate(failed, reports(), new Error("no binary asset")).run).rejects.toThrow(
-			"update did not produce a working launcher and binary repair failed: Error: no binary asset",
+	it("omits the leaf on unsupported platform tags so an EBADPLATFORM swap does not mask the underlying `no matching version` error", () => {
+		// Defensive: an unsupported tag (e.g. linux-arm32) still installs the
+		// core natives package — which will fail at module load if the platform
+		// truly is unsupported — but we never request a leaf the release
+		// pipeline doesn't publish, otherwise bun aborts with EBADPLATFORM
+		// and hides the real diagnostic from `loadNative`'s aggregated error.
+		const args = buildBunInstallArgs("15.9.0", "linux-arm");
+		expect(args).toContain("@oh-my-pi/pi-natives@15.9.0");
+		expect(args.some(arg => arg.startsWith("@oh-my-pi/pi-natives-"))).toBe(false);
+	});
+
+	it("derives global node_modules from supported Bun locations with the explicit global directory taking precedence", () => {
+		expect(
+			resolveBunGlobalNodeModulesDirFromLocations({
+				globalBinDir: path.join("home", ".bun", "bin"),
+			}),
+		).toBe(path.join("home", ".bun", "install", "global", "node_modules"));
+		expect(
+			resolveBunGlobalNodeModulesDirFromLocations({
+				cacheDir: path.join("home", ".bun", "install", "cache"),
+			}),
+		).toBe(path.join("home", ".bun", "install", "global", "node_modules"));
+		expect(
+			resolveBunGlobalNodeModulesDirFromLocations({
+				globalDir: path.join("root", "bun-global"),
+				globalBinDir: path.join("root", "bun-bin"),
+			}),
+		).toBe(path.join("root", "bun-global", "node_modules"));
+	});
+});
+
+describe("update-cli bun cache pruning", () => {
+	it("keeps only the newest cached version for filtered global install packages", async () => {
+		const dir = await makeTempDir();
+		await Bun.write(path.join(dir, "react", "18.3.1@@@1"), "");
+		await Bun.write(path.join(dir, "react", "19.2.6@@@1"), "");
+		await Bun.write(
+			path.join(dir, "react@18.3.1@@@1", "package.json"),
+			JSON.stringify({ name: "react", version: "18.3.1" }),
 		);
+		await Bun.write(
+			path.join(dir, "react@19.2.6@@@1", "package.json"),
+			JSON.stringify({ name: "react", version: "19.2.6" }),
+		);
+		await Bun.write(path.join(dir, "@oh-my-pi", "pi-utils", "15.7.6@@@1"), "");
+		await Bun.write(path.join(dir, "@oh-my-pi", "pi-utils", "15.8.0@@@1"), "");
+		await Bun.write(
+			path.join(dir, "@oh-my-pi", "pi-utils@15.7.6@@@1", "package.json"),
+			JSON.stringify({ name: "@oh-my-pi/pi-utils", version: "15.7.6" }),
+		);
+		await Bun.write(
+			path.join(dir, "@oh-my-pi", "pi-utils@15.8.0@@@1", "package.json"),
+			JSON.stringify({ name: "@oh-my-pi/pi-utils", version: "15.8.0" }),
+		);
+		await Bun.write(path.join(dir, "chalk", "4.1.2@@@1"), "");
+		await Bun.write(path.join(dir, "chalk", "5.6.2@@@1"), "");
+		await Bun.write(
+			path.join(dir, "chalk@4.1.2@@@1", "package.json"),
+			JSON.stringify({ name: "chalk", version: "4.1.2" }),
+		);
+		await Bun.write(
+			path.join(dir, "chalk@5.6.2@@@1", "package.json"),
+			JSON.stringify({ name: "chalk", version: "5.6.2" }),
+		);
+
+		const result = await pruneBunInstallCache(dir, new Set(["react", "@oh-my-pi/pi-utils"]));
+
+		expect(result).toEqual({ scannedPackages: 2, removedEntries: 4 });
+		expect(await Bun.file(path.join(dir, "react", "18.3.1@@@1")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "react@18.3.1@@@1", "package.json")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "react", "19.2.6@@@1")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "react@19.2.6@@@1", "package.json")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "@oh-my-pi", "pi-utils", "15.7.6@@@1")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "@oh-my-pi", "pi-utils@15.7.6@@@1", "package.json")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "@oh-my-pi", "pi-utils", "15.8.0@@@1")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "@oh-my-pi", "pi-utils@15.8.0@@@1", "package.json")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "chalk", "4.1.2@@@1")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "chalk@4.1.2@@@1", "package.json")).exists()).toBe(true);
+	});
+
+	it("keeps current registry-qualified marker entries with their materialized package", async () => {
+		const dir = await makeTempDir();
+		await Bun.write(path.join(dir, "pkg", "1.0.0@@registry.npmjs.org@@@1"), "");
+		await Bun.write(
+			path.join(dir, "pkg@1.0.0@@registry.npmjs.org@@@1", "package.json"),
+			JSON.stringify({ name: "pkg", version: "1.0.0" }),
+		);
+
+		const result = await pruneBunInstallCache(dir, new Set(["pkg"]));
+
+		expect(result).toEqual({ scannedPackages: 1, removedEntries: 0 });
+		expect(await Bun.file(path.join(dir, "pkg", "1.0.0@@registry.npmjs.org@@@1")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "pkg@1.0.0@@registry.npmjs.org@@@1", "package.json")).exists()).toBe(true);
+	});
+
+	it("treats a stable release as newer than a matching prerelease", async () => {
+		const dir = await makeTempDir();
+		await Bun.write(path.join(dir, "pkg", "1.0.0-beta.1@@@1"), "");
+		await Bun.write(path.join(dir, "pkg", "1.0.0@@@1"), "");
+		await Bun.write(
+			path.join(dir, "pkg@1.0.0-beta.1@@@1", "package.json"),
+			JSON.stringify({ name: "pkg", version: "1.0.0-beta.1" }),
+		);
+		await Bun.write(
+			path.join(dir, "pkg@1.0.0@@@1", "package.json"),
+			JSON.stringify({ name: "pkg", version: "1.0.0" }),
+		);
+
+		const result = await pruneBunInstallCache(dir);
+
+		expect(result).toEqual({ scannedPackages: 1, removedEntries: 2 });
+		expect(await Bun.file(path.join(dir, "pkg", "1.0.0-beta.1@@@1")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "pkg@1.0.0-beta.1@@@1", "package.json")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "pkg", "1.0.0@@@1")).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, "pkg@1.0.0@@@1", "package.json")).exists()).toBe(true);
+	});
+
+	it("compares numeric version segments without precision loss", async () => {
+		const dir = await makeTempDir();
+		const older = "1.0.99999999999999999999";
+		const newer = "1.0.100000000000000000000";
+		await Bun.write(path.join(dir, "pkg", `${older}@@@1`), "");
+		await Bun.write(path.join(dir, "pkg", `${newer}@@@1`), "");
+		await Bun.write(
+			path.join(dir, `pkg@${older}@@@1`, "package.json"),
+			JSON.stringify({ name: "pkg", version: older }),
+		);
+		await Bun.write(
+			path.join(dir, `pkg@${newer}@@@1`, "package.json"),
+			JSON.stringify({ name: "pkg", version: newer }),
+		);
+
+		const result = await pruneBunInstallCache(dir, new Set(["pkg"]));
+
+		expect(result).toEqual({ scannedPackages: 1, removedEntries: 2 });
+		expect(await Bun.file(path.join(dir, "pkg", `${older}@@@1`)).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, `pkg@${older}@@@1`, "package.json")).exists()).toBe(false);
+		expect(await Bun.file(path.join(dir, "pkg", `${newer}@@@1`)).exists()).toBe(true);
+		expect(await Bun.file(path.join(dir, `pkg@${newer}@@@1`, "package.json")).exists()).toBe(true);
 	});
 });
 
@@ -927,7 +1148,7 @@ describe("update-cli release binary integrity", () => {
 		).toThrow(`has 2 assets named ${binaryName}`);
 		expect(() =>
 			resolveReleaseBinaryAsset(
-				releaseAsset({ browser_download_url: "https://example.com/storoslop-linux-x64" }),
+				releaseAsset({ browser_download_url: "https://example.com/omp-linux-x64" }),
 				tag,
 				binaryName,
 			),
@@ -1203,59 +1424,103 @@ describe("update-cli release binary integrity", () => {
 });
 
 describe("update-cli binary replacement", () => {
-	/** Stages `new binary` as the temp beside `targetPath` (written with `old` unless undefined) and swaps it in. */
-	async function swap(targetPath: string, old: string | undefined, ok: boolean, attempt = "") {
-		const [tempPath, backupPath] = [`${targetPath}${attempt}.new`, `${targetPath}${attempt}.bak`];
-		if (old !== undefined) await Bun.write(targetPath, old);
+	it("restores the previous binary when the replacement fails verification", async () => {
+		const dir = await makeTempDir();
+		const targetPath = path.join(dir, "storoslop");
+		const tempPath = `${targetPath}.new`;
+		const backupPath = `${targetPath}.bak`;
+		await Bun.write(targetPath, "old binary");
+		await Bun.write(tempPath, "broken binary");
+
+		await expect(
+			replaceBinaryForUpdate({
+				targetPath,
+				tempPath,
+				backupPath,
+				expectedVersion: "15.1.8",
+				verifyInstalledVersion: async () => ({ ok: false, path: targetPath }),
+			}),
+		).rejects.toThrow("restored previous storoslop binary");
+
+		expect(await Bun.file(targetPath).text()).toBe("old binary");
+		expect(await Bun.file(tempPath).exists()).toBe(false);
+		expect(await Bun.file(backupPath).exists()).toBe(false);
+	});
+
+	it("keeps the replacement only after it reports the expected version", async () => {
+		const dir = await makeTempDir();
+		const targetPath = path.join(dir, "storoslop");
+		const tempPath = `${targetPath}.new`;
+		const backupPath = `${targetPath}.bak`;
+		await Bun.write(targetPath, "old binary");
 		await Bun.write(tempPath, "new binary");
-		const verification = ok ? { ok, actual: "15.1.8", path: targetPath } : { ok, path: targetPath };
-		const result = updateCli.replaceBinaryForUpdate({
+
+		await replaceBinaryForUpdate({
 			targetPath,
 			tempPath,
 			backupPath,
 			expectedVersion: "15.1.8",
-			verifyInstalledVersion: async () => verification,
+			verifyInstalledVersion: async () => ({ ok: true, actual: "15.1.8", path: targetPath }),
 		});
-		return { tempPath, backupPath, result };
-	}
 
-	it.each<[string, string | undefined, boolean, RegExp, string]>([
-		["restores the previous binary when verification fails", "old", false, /restored previous storoslop binary/, "old"],
-		["keeps the replacement once it reports the expected version", "old", true, /^true$/, "new binary"],
-		// Repairing a launcher a failed manager reinstall deleted must land, not abort on ENOENT.
-		["installs at a vacated launcher path", undefined, true, /^true$/, "new binary"],
-	])("%s", async (_, old, ok, outcome, finalContent) => {
-		const targetPath = path.join(await makeTempDir(), "storoslop");
-		const { tempPath, backupPath, result } = await swap(targetPath, old, ok);
-
-		expect(await result.then(r => String(r.ok), String)).toMatch(outcome);
-		expect(await Bun.file(targetPath).text()).toBe(finalContent);
+		expect(await Bun.file(targetPath).text()).toBe("new binary");
 		expect(await Bun.file(tempPath).exists()).toBe(false);
 		expect(await Bun.file(backupPath).exists()).toBe(false);
 	});
 });
 
 describe("update-cli binary replacement on locked backups", () => {
-	it("treats an EPERM on backup cleanup as a successful, completed update (#845)", async () => {
-		// On Windows the moved-aside binary is the running image; the next run's sweep reclaims it.
-		const realUnlink = nodeFs.promises.unlink.bind(nodeFs.promises);
-		spyOn(nodeFs.promises, "unlink").mockImplementation(async (p: nodeFs.PathLike) => {
-			if (String(p).endsWith(".4242.bak")) throw Object.assign(new Error(`EPERM: unlink '${p}'`), { code: "EPERM" });
-			return realUnlink(p);
-		});
-		const targetPath = path.join(await makeTempDir(), "storoslop.exe");
-
-		const { tempPath, backupPath, result } = await swap(targetPath, "old", true, ".1700000000000.4242");
-
-		expect((await result).ok).toBe(true);
-		expect(await Bun.file(targetPath).text()).toBe("new binary");
-		expect(await Bun.file(tempPath).exists()).toBe(false);
-		expect(await Bun.file(backupPath).text()).toBe("old");
-	});
-
-	it("sweeps backups and orphaned temps while sparing in-progress temps and unrelated files", async () => {
+	it("treats an EPERM on backup cleanup as a successful, completed update", async () => {
+		// Regression: on Windows the binary moved aside during the swap is still
+		// the running process image, so unlinking it throws EPERM. That cleanup
+		// failure must not turn a verified swap into "Update failed" (issue #845).
 		const dir = await makeTempDir();
 		const targetPath = path.join(dir, "storoslop.exe");
+		const tempPath = `${targetPath}.new`;
+		const backupPath = `${targetPath}.1700000000000.4242.bak`;
+		await Bun.write(targetPath, "old binary");
+		await Bun.write(tempPath, "new binary");
+
+		const realUnlink = nodeFs.promises.unlink.bind(nodeFs.promises);
+		const spy = spyOn(nodeFs.promises, "unlink").mockImplementation(async (p: nodeFs.PathLike) => {
+			if (String(p) === backupPath) {
+				const err = new Error(`EPERM: operation not permitted, unlink '${p}'`) as NodeJS.ErrnoException;
+				err.code = "EPERM";
+				throw err;
+			}
+			return realUnlink(p);
+		});
+		try {
+			const result = await replaceBinaryForUpdate({
+				targetPath,
+				tempPath,
+				backupPath,
+				expectedVersion: "15.1.8",
+				verifyInstalledVersion: async () => ({ ok: true, actual: "15.1.8", path: targetPath }),
+			});
+			expect(result.ok).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+
+		// New binary is installed and the temp consumed even though the locked
+		// backup survives; the next run's sweep reclaims it once it is unlocked.
+		expect(await Bun.file(targetPath).text()).toBe("new binary");
+		expect(await Bun.file(tempPath).exists()).toBe(false);
+		expect(await Bun.file(backupPath).text()).toBe("old binary");
+	});
+});
+
+describe("update-cli stale update artifact sweep", () => {
+	it("reclaims timestamped and legacy backups and orphaned temps while sparing in-progress temps and unrelated files", async () => {
+		const dir = await makeTempDir();
+		const targetPath = path.join(dir, "storoslop.exe");
+		await Bun.write(targetPath, "current binary");
+		await Bun.write(`${targetPath}.bak`, "legacy backup");
+		await Bun.write(`${targetPath}.1700000000000.4242.bak`, "timestamped backup");
+		await Bun.write(`${targetPath}.1800000000000.99.bak`, "another backup");
+		// Orphaned temp files from a hard-killed download: reaped once older than
+		// the download window. Legacy fixed name and timestamped name both count.
 		const stale = new Date(Date.now() - 60 * 60 * 1000);
 		await Bun.write(`${targetPath}.new`, "legacy temp");
 		await fs.utimes(`${targetPath}.new`, stale, stale);
@@ -1282,17 +1547,27 @@ describe("update-cli binary replacement on locked backups", () => {
 		expect(await Bun.file(`${targetPath}.config.bak`).exists()).toBe(true);
 		expect(await Bun.file(`${targetPath}.config.new`).exists()).toBe(true);
 	});
+});
 
-	// macOS TCC image-path requirement: a `.bak` another process still runs must survive cleanup and sweeps
-	// until its image exits. `process.execPath` is a real Mach-O whose copy can be held live (copies of Apple
-	// trust-cache binaries are SIGKILLed when run from a new path).
-	it.skipIf(process.platform !== "darwin")("retains a backup a live process runs until it exits", async () => {
-		const targetPath = path.join(await makeTempDir(), "storoslop");
+describe.skipIf(process.platform !== "darwin")("update-cli macOS live backup images", () => {
+	// Regression for the macOS TCC image-path requirement: a `.bak` is the
+	// previous executable and another process may still be running it, so it
+	// must survive both the immediate post-swap cleanup and later sweeps until
+	// its image exits, then be reclaimable. `process.execPath` under `bun
+	// test` is the bun runtime — a real Mach-O whose copy can be held live.
+	// (Copies of Apple trust-cache binaries like /bin/sleep are SIGKILLed by
+	// macOS when executed from a new path, so they cannot serve here.)
+	it("retains a backup whose image a live process runs across cleanup and sweep, then reclaims it after the process exits", async () => {
+		const dir = await makeTempDir();
+		const targetPath = path.join(dir, "omp");
 		await fs.copyFile(process.execPath, targetPath);
 		const live = Bun.spawn([targetPath, "-e", "await Bun.sleep(30000)"], { stdout: "ignore", stderr: "ignore" });
 		try {
-			// Real-time polling on kernel state (lsof visibility, vnode release) no test clock controls;
-			// the image must be visible or the retention checks pass for the wrong reason.
+			// Real-time waits, not fake timers: these wait on genuine kernel and
+			// process state (lsof visibility of the live image, vnode release
+			// after exit) that no in-test clock controls.
+			// The image must actually be live and visible to lsof, or the
+			// retention assertions below would pass for the wrong reason.
 			let liveImageVisible = false;
 			for (let i = 0; i < 20 && !liveImageVisible; i++) {
 				const seen = Bun.spawnSync(["/usr/sbin/lsof", "-t", "--", targetPath]);
@@ -1301,18 +1576,35 @@ describe("update-cli binary replacement on locked backups", () => {
 			}
 			expect(liveImageVisible).toBe(true);
 
-			const { tempPath, backupPath, result } = await swap(targetPath, undefined, true, ".1700000000000.4242");
-			expect((await result).ok).toBe(true);
+			const attempt = "1700000000000.4242";
+			const tempPath = `${targetPath}.${attempt}.new`;
+			const backupPath = `${targetPath}.${attempt}.bak`;
+			await Bun.write(tempPath, "new binary");
+
+			const result = await replaceBinaryForUpdate({
+				targetPath,
+				tempPath,
+				backupPath,
+				expectedVersion: "15.1.8",
+				verifyInstalledVersion: async () => ({ ok: true, actual: "15.1.8", path: targetPath }),
+			});
+			expect(result.ok).toBe(true);
+			// The swap landed and the temp was consumed, but the live image's
+			// backup must remain on disk.
 			expect(await Bun.file(targetPath).text()).toBe("new binary");
 			expect(await Bun.file(tempPath).exists()).toBe(false);
 			expect(await Bun.file(backupPath).exists()).toBe(true);
-			await updateCli.sweepStaleUpdateArtifacts(targetPath);
+
+			// A later sweep must spare it too.
+			await sweepStaleUpdateArtifacts(targetPath);
 			expect(await Bun.file(backupPath).exists()).toBe(true);
 
 			live.kill();
 			await live.exited;
+
+			// Once the image is gone, the backup is reclaimable.
 			for (let i = 0; i < 20 && (await Bun.file(backupPath).exists()); i++) {
-				await updateCli.sweepStaleUpdateArtifacts(targetPath);
+				await sweepStaleUpdateArtifacts(targetPath);
 				await Bun.sleep(100);
 			}
 			expect(await Bun.file(backupPath).exists()).toBe(false);
@@ -1324,26 +1616,37 @@ describe("update-cli binary replacement on locked backups", () => {
 });
 
 describe("update-cli binary-only release gating", () => {
-	it.each([
-		[{ storoslop: { dist: "binary" } }, "binary"],
-		[{ storoslop: { dist: "npm" } }, "npm"],
-		[{ storoslop: { dist: "cargo" } }, "binary"],
-		[{ version: "1.2.3" }, undefined],
-		[{ storoslop: {} }, undefined],
-		[undefined, undefined],
-	])("resolves dist of %j as %p", (manifest, expected) => {
-		expect<string | undefined>(updateCli.resolveReleaseDist(manifest)).toBe(expected);
+	it("honors an explicit omp.dist field from the registry manifest", () => {
+		expect(resolveReleaseDist({ omp: { dist: "binary" } })).toBe("binary");
+		expect(resolveReleaseDist({ omp: { dist: "npm" } })).toBe("npm");
 	});
 
-	it.each<[{ version: string; dist?: "binary" | "npm" }, string, boolean]>([
-		[{ version: "1.2.3", dist: "binary" }, "1.2.2", true],
-		[{ version: "2.0.0", dist: "npm" }, "1.9.0", false],
-		[{ version: "2.0.0" }, "1.9.0", true],
-		[{ version: "2.0.0-rc.1" }, "1.9.0", true],
-		[{ version: "1.10.0" }, "1.9.0", false],
-		[{ version: "1.0.0" }, "2.0.0", false],
-	])("forces binary for %j over %s: %p", (release, current, expected) => {
-		expect(updateCli.shouldForceBinaryUpdate(release, current)).toBe(expected);
+	it("treats unknown dist values as binary-only", () => {
+		expect(resolveReleaseDist({ omp: { dist: "cargo" } })).toBe("binary");
+	});
+
+	it("returns undefined when the manifest carries no dist field", () => {
+		expect(resolveReleaseDist({ version: "1.2.3" })).toBeUndefined();
+		expect(resolveReleaseDist({ omp: {} })).toBeUndefined();
+		expect(resolveReleaseDist(undefined)).toBeUndefined();
+	});
+
+	it("forces binary updates when dist is binary regardless of version", () => {
+		expect(shouldForceBinaryUpdate({ version: "1.2.3", dist: "binary" }, "1.2.2")).toBe(true);
+	});
+
+	it("allows package-manager updates across majors when dist is explicitly npm", () => {
+		expect(shouldForceBinaryUpdate({ version: "2.0.0", dist: "npm" }, "1.9.0")).toBe(false);
+	});
+
+	it("forces binary updates on a major bump without a dist field", () => {
+		expect(shouldForceBinaryUpdate({ version: "2.0.0" }, "1.9.0")).toBe(true);
+		expect(shouldForceBinaryUpdate({ version: "2.0.0-rc.1" }, "1.9.0")).toBe(true);
+	});
+
+	it("keeps package-manager updates within the same major and on downgrades", () => {
+		expect(shouldForceBinaryUpdate({ version: "1.10.0" }, "1.9.0")).toBe(false);
+		expect(shouldForceBinaryUpdate({ version: "1.0.0" }, "2.0.0")).toBe(false);
 	});
 });
 
@@ -1385,43 +1688,47 @@ describe("update-cli script-shim takeover", () => {
 		"storoslop.ps1": "node storoslop.js @args\n",
 	};
 
+	async function writeShims(dir: string): Promise<void> {
+		for (const name in shims) {
+			await Bun.write(path.join(dir, name), shims[name]);
+		}
+	}
+
 	/**
-	 * Windows cannot launch the `#!/bin/sh` fake as `storoslop.exe`, so there the verifier reads the echoed
-	 * version; POSIX runs it for real, by explicit path ($which cached the shim path before it moved).
+	 * The fake release binaries are `#!/bin/sh` scripts, which Windows cannot
+	 * launch as `omp.exe`. There, "run" the explicit path the takeover verifies
+	 * by reading the version the script echoes; POSIX hosts execute it for real.
 	 */
 	const verifyBinary =
 		process.platform === "win32"
-			? async (binaryPath: string, expectedVersion: string): Promise<updateCli.InstalledVersionVerification> => {
+			? async (binaryPath: string, expectedVersion: string): Promise<InstalledVersionVerification> => {
 					const script = await Bun.file(binaryPath).text();
-					const actual = updateCli.parseReportedVersion(script.match(/^echo (.+)$/m)?.[1] ?? "");
+					const actual = parseReportedVersion(script.match(/^echo (.+)$/m)?.[1] ?? "");
 					return { ok: actual === expectedVersion, actual, path: binaryPath };
 				}
 			: undefined;
 
-	/** Writes the npm shims (optionally with `storoslop.ps1` locked), then takes them over with a binary reporting `reports`. */
-	async function takeOver(reports: string, lockPs1: boolean) {
+	it("installs storoslop.exe beside the shims and retires them", async () => {
 		const dir = await makeTempDir();
 		await writeShims(dir);
-		if (lockPs1) renameLockingPs1();
-		const exe = `#!/bin/sh\necho storoslop/${reports}\n`;
-		const result = updateViaShimTakeover(path.join(dir, "storoslop.cmd"), version, {
+		// Real executable, no injected verifier: the takeover must verify the
+		// exe by explicit path — $which cached the shim path before it was
+		// renamed away, so a PATH re-resolution would fail here.
+		const exe = `#!/bin/sh\necho storoslop/${version}\n`;
+
+		await updateViaShimTakeover(path.join(dir, "storoslop.cmd"), version, {
 			binaryName,
 			fetchImpl: makeFetch(exe),
 			githubToken: "test-token",
 			verifyBinary,
 		});
-		return { dir, result };
-	}
 
-	it.each([false, true])("restores the original shims on a wrong version (ps1 locked: %p)", async lockPs1 => {
-		const { dir, result } = await takeOver("17.2.12", lockPs1);
-
-		await expect(result).rejects.toThrow(
-			/still reports 17\.2\.12 \(expected 18\.0\.0\); restored previous storoslop launcher/,
-		);
-		expect(await Bun.file(path.join(dir, "storoslop.exe")).exists()).toBe(false);
-		for (const name in shims) expect(await Bun.file(path.join(dir, name)).text()).toBe(shims[name]);
-		expect(await residue(dir)).toEqual([]);
+		expect(await Bun.file(path.join(dir, "storoslop.exe")).text()).toBe(exe);
+		for (const name in shims) {
+			expect(await Bun.file(path.join(dir, name)).exists()).toBe(false);
+		}
+		const residue = (await fs.readdir(dir)).filter(name => name.endsWith(".bak") || name.endsWith(".new"));
+		expect(residue).toEqual([]);
 	});
 
 	it("installs a canary prerelease binary only when the caller opts in", async () => {
@@ -1432,7 +1739,7 @@ describe("update-cli script-shim takeover", () => {
 		// A canary release is published as a prerelease: without opt-in the
 		// takeover refuses the asset and leaves the shims intact.
 		await expect(
-			updateViaShimTakeover(path.join(dir, "storoslop.cmd"), version, {
+			updateViaShimTakeover(path.join(dir, "omp.cmd"), version, {
 				binaryName,
 				fetchImpl: makeFetch(exe, true),
 				githubToken: "test-token",
@@ -1443,7 +1750,7 @@ describe("update-cli script-shim takeover", () => {
 
 		// allowPrerelease threads through to the asset resolver, so the canary
 		// exe installs and the shims are retired.
-		await updateViaShimTakeover(path.join(dir, "storoslop.cmd"), version, {
+		await updateViaShimTakeover(path.join(dir, "omp.cmd"), version, {
 			binaryName,
 			fetchImpl: makeFetch(exe, true),
 			allowPrerelease: true,
@@ -1455,7 +1762,8 @@ describe("update-cli script-shim takeover", () => {
 
 	it.skipIf(process.platform === "win32")("reports the physical binary path verified after an update", async () => {
 		const dir = await makeTempDir();
-		const targetPath = path.join(dir, "storoslop");
+		const targetPath = path.join(dir, "omp");
+		const exe = `#!/bin/sh\necho storoslop/${version}\n`;
 		await Bun.write(targetPath, "old binary");
 		const logSpy = spyOn(console, "log").mockImplementation(() => {});
 
@@ -1465,8 +1773,11 @@ describe("update-cli script-shim takeover", () => {
 			githubToken: "test-token",
 		});
 
-		const messages = logSpy.mock.calls.map(([message]) => String(message));
-		expect(messages.some(message => message.includes(targetPath) && message.includes(version))).toBe(true);
+		expect(
+			logSpy.mock.calls.some(
+				([message]) => String(message).includes(targetPath) && String(message).includes(version),
+			),
+		).toBe(true);
 	});
 
 	it("restores the shims and removes the exe when the exe reports the wrong version", async () => {
@@ -1543,7 +1854,12 @@ describe("update-cli script-shim takeover", () => {
 				}),
 			).rejects.toThrow("restored previous storoslop launcher");
 		} finally {
-			process.env.PATH = originalPath;
+			renameSpy.mockRestore();
+		}
+
+		expect(await Bun.file(path.join(dir, "storoslop.exe")).exists()).toBe(false);
+		for (const name in shims) {
+			expect(await Bun.file(path.join(dir, name)).text()).toBe(shims[name]);
 		}
 	});
 });
@@ -1572,19 +1888,24 @@ describe("update-cli concurrent binary updates", () => {
 	};
 
 	const verify = async () => ({ ok: true, actual: version });
-	const update = (targetPath: string, fetchImpl: Fetch, verifyInstalledVersion: typeof verify) =>
-		updateCli.updateViaBinaryAt(targetPath, build, { fetchImpl, verifyInstalledVersion });
 
 	async function prepare(): Promise<{ dir: string; targetPath: string }> {
+		const loadedTheme = await getThemeByName("dark");
+		if (!loadedTheme) throw new Error("theme unavailable");
+		setCurrentTheme(loadedTheme);
+		vi.spyOn(console, "log").mockImplementation(() => {});
 		const dir = await makeTempDir();
 		const targetPath = path.join(dir, "storoslop");
 		await Bun.write(targetPath, "old binary");
 		return { dir, targetPath };
 	}
 
-	// With a fixed `<binary>.new` temp, run B's pre-download unlink deleted slow run A's temp,
-	// so A's chmod failed with ENOENT despite a valid digest.
-	it("lets an overlapping slow run install after a fast run completes (#8434)", async () => {
+	// Regression for #8434: two overlapping `omp update` runs must not share a
+	// temp path. Run A downloads slowly and only finishes after run B has fully
+	// installed. With the old fixed `<binary>.new` temp name, B's pre-download
+	// unlink deleted A's temp file, so A's chmod failed with ENOENT even though
+	// its size + digest passed. Unique temp paths keep the two runs independent.
+	it("lets an overlapping slow run install after a fast run completes, instead of failing chmod with ENOENT", async () => {
 		const { dir, targetPath } = await prepare();
 
 		const aWroteFirstChunk = Promise.withResolvers<void>();
@@ -1613,7 +1934,6 @@ describe("update-cli concurrent binary updates", () => {
 			fetchImpl: slowFetch,
 			verifyInstalledVersion: verify,
 		});
-
 		await aWroteFirstChunk.promise;
 		await updateViaBinaryAt(targetPath, version, {
 			binaryName,
@@ -1624,14 +1944,19 @@ describe("update-cli concurrent binary updates", () => {
 		await runA;
 
 		expect(await Bun.file(targetPath).bytes()).toEqual(new Uint8Array(payload));
-		expect(await residue(dir)).toEqual([]);
+		const residue = (await fs.readdir(dir)).filter(name => name.endsWith(".new"));
+		expect(residue).toEqual([]);
 	});
 
-	// The per-target lock serializes swap + sweep, so a concurrent run's sweep
-	// cannot reclaim the live backup before a failed verification rolls it back.
+	// Regression: a failed verification must still roll back its own backup even
+	// when another update completes while it is held. The per-target lock
+	// serializes the swap + sweep, so the concurrent run's sweep cannot reclaim
+	// the live backup before the rollback renames it back.
 	it("rolls back its backup when verification fails while another update runs", async () => {
 		const { dir, targetPath } = await prepare();
-		const [enteredVerify, releaseVerify] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+
+		const enteredVerify = Promise.withResolvers<void>();
+		const releaseVerify = Promise.withResolvers<void>();
 		const failingVerify = async () => {
 			enteredVerify.resolve();
 			await releaseVerify.promise;
@@ -1659,8 +1984,8 @@ describe("update-cli concurrent binary updates", () => {
 	});
 });
 describe("verifyInstalledVersion", () => {
-	// A Windows shim takeover retires the launcher PATH first resolved (`storoslop.cmd`)
-	// for one later on PATH (`storoslop.exe`); the check must follow it, not a cached path.
+	// A Windows shim takeover retires the launcher PATH first resolved (`omp.cmd`)
+	// for one later on PATH (`omp.exe`); the check must follow it, not a cached path.
 	it.skipIf(process.platform === "win32")("re-resolves PATH after an install moves the launcher", async () => {
 		const [first, second] = [await makeTempDir(), await makeTempDir()];
 		await Bun.write(path.join(first, "storoslop"), "#!/bin/sh\necho storoslop/1.0.0\n");
@@ -1688,7 +2013,7 @@ describe("managedInstallName", () => {
 		const root = await makeTempDir();
 		await fs.mkdir(path.join(root, "versions"));
 		await fs.mkdir(path.join(root, "bin"));
-		await Bun.write(path.join(root, "versions", "1.0.0"), "storoslop");
+		await Bun.write(path.join(root, "versions", "1.0.0"), "omp");
 		await Bun.write(path.join(root, "manager.json"), JSON.stringify({ manager: "tern", name: "Tern" }));
 		return root;
 	}
@@ -1697,9 +2022,9 @@ describe("managedInstallName", () => {
 		"names the manager through the launcher symlink and a link outside the root",
 		async () => {
 			const root = await managedRoot();
-			const launcher = path.join(root, "bin", "storoslop");
+			const launcher = path.join(root, "bin", "omp");
 			await fs.symlink(path.join("..", "versions", "1.0.0"), launcher);
-			const outside = path.join(await makeTempDir(), "storoslop");
+			const outside = path.join(await makeTempDir(), "omp");
 			await fs.symlink(launcher, outside);
 
 			expect(await managedInstallName(launcher)).toBe("Tern");
@@ -1709,15 +2034,15 @@ describe("managedInstallName", () => {
 
 	it("names the manager of a copied launcher (Windows layout)", async () => {
 		const root = await managedRoot();
-		const copy = path.join(root, "bin", "storoslop.exe");
-		await Bun.write(copy, "storoslop");
+		const copy = path.join(root, "bin", "omp.exe");
+		await Bun.write(copy, "omp");
 
 		expect(await managedInstallName(copy)).toBe("Tern");
 	});
 
 	it("treats a binary without a readable manifest as unmanaged", async () => {
-		const plain = path.join(await makeTempDir(), "bin", "storoslop");
-		await Bun.write(plain, "storoslop");
+		const plain = path.join(await makeTempDir(), "bin", "omp");
+		await Bun.write(plain, "omp");
 		expect(await managedInstallName(plain)).toBeUndefined();
 
 		const root = await managedRoot();

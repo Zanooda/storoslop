@@ -48,13 +48,14 @@ describe("disabledProviders takes effect live", () => {
 	// implicit discovery entirely (`getDiscoverableProviders()` returns []), so
 	// neither a second bundled provider nor an lm-studio re-seed can exist.
 	it.skip("drops a provider disabled mid-session from the model list and the Ctrl+P cycle", async () => {
-		const sonnet = bundled("anthropic", "claude-sonnet-4-5");
-		const opus = bundled("anthropic", "claude-opus-4-5");
-		const gpt = bundled("openai", "gpt-5");
-		const settings = Settings.isolated();
-		const modelRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml"), { settings });
-		const live = startSession(settings, modelRegistry, [sonnet, gpt, opus]);
-		expect(live.getAvailableModels().some(model => model.provider === "openai")).toBe(true);
+		const [sonnet, gpt, opus] = [
+			getBundledModel("anthropic", "claude-sonnet-4-5")!,
+			getBundledModel("openai", "gpt-5")!,
+			getBundledModel("anthropic", "claude-opus-4-5")!,
+		];
+		const { session: live, settings } = startSession([], [sonnet, gpt, opus]);
+		const hasOpenAI = () => live.getAvailableModels().some(model => model.provider === "openai");
+		expect(hasOpenAI()).toBe(true);
 
 		cfgDisabledProviders.set(settings, ["openai"]);
 
@@ -69,11 +70,10 @@ describe("disabledProviders takes effect live", () => {
 	// implicit discovery entirely (`getDiscoverableProviders()` returns []), so
 	// neither a second bundled provider nor an lm-studio re-seed can exist.
 	it.skip("re-seeds implicit discovery for a provider re-enabled mid-session", async () => {
-		const sonnet = bundled("anthropic", "claude-sonnet-4-5");
-		const settings = Settings.isolated();
-		cfgDisabledProviders.set(settings, ["lm-studio"]);
-		const modelRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml"), { settings });
-		startSession(settings, modelRegistry, [sonnet]);
+		const { settings, modelRegistry } = startSession(
+			["lm-studio"],
+			[getBundledModel("anthropic", "claude-sonnet-4-5")!],
+		);
 		expect(modelRegistry.getDiscoverableProviders()).not.toContain("lm-studio");
 		// Only a catalog rebuild re-seeds implicit discovery; await the one the session's
 		// settings listener starts (the rebuild is async and exposes no other signal).

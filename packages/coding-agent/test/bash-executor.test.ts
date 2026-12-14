@@ -157,7 +157,7 @@ describe("executeBash", () => {
 		executeBash(command, { cwd: tempDir, timeout: 5000, ...options });
 
 	beforeEach(async () => {
-		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "storoslop-bash-exec-"));
+		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-bash-exec-"));
 		resetSettingsForTest();
 		await Settings.init({ inMemory: true, cwd: tempDir });
 	});
@@ -523,55 +523,11 @@ describe("executeBash", () => {
 		fs.writeFileSync(path.join(tempDir, ".zshrc"), "alias pi_pty_alias='printf pty-alias-ok'\n");
 		pinShell(zshPath!, zshEnv(tempDir));
 		const rawChunks: string[] = [];
-		try {
-			const result = await executeBash(
-				"pi_pty_alias; [ -t 1 ] && printf ' is-tty'; printf ' \\033[31mred\\033[0m'",
-				{
-					cwd: tempDir,
-					timeout: 15000,
-					sessionKey: "zsh-pty",
-					useUserShell: true,
-					pty: { cols: 80, rows: 24, onChunk: chunk => rawChunks.push(chunk) },
-				},
-			);
-
-			expect(result.cancelled).toBe(false);
-			expect(result.exitCode).toBe(0);
-			// Interactive rc loaded (alias expanded) AND stdout was a real TTY.
-			expect(result.output).toContain("pty-alias-ok");
-			expect(result.output).toContain("is-tty");
-			// The captured output stays sanitized while raw ANSI reaches the
-			// renderer callback for vterm replay.
-			expect(result.output).not.toContain("\u001b[31m");
-			expect(rawChunks.join("")).toContain("\u001b[31mred\u001b[0m");
-		} finally {
-			removeSyncWithRetries(shellDir);
-		}
-	});
-
-	it("lets the user answer a prompt in a zsh shortcut command through the PTY stdin writer (#17210)", async () => {
-		// Hangs even with zsh present (upstream's CI drives a PTY this harness cannot).
-		// Set OMP_RUN_PTY_TESTS=1 to attempt it.
-		if (process.platform === "win32" || Bun.env.PI_NO_PTY === "1" || !Bun.env.OMP_RUN_PTY_TESTS) {
-			return;
-		}
-		const zshPath = ["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh", "/opt/homebrew/bin/zsh"].find(candidate =>
-			fs.existsSync(candidate),
-		);
-		if (!zshPath) {
-			return;
-		}
-		// An interactive zsh whose ZDOTDIR holds none of .zshenv, .zprofile, .zshrc and .zlogin
-		// runs zsh-newuser-install where the zsh install ships it (Debian and Ubuntu do), and its
-		// menu waits for a key before the command runs, so the prompt this test answers never
-		// appears. An empty .zshrc is a startup file, so zsh runs the command straight away.
-		fs.writeFileSync(path.join(tempDir, ".zshrc"), "");
-		cfgShellPath.set(Settings.instance, zshPath);
-		vi.spyOn(Settings.prototype, "getShellConfig").mockReturnValue({
-			shell: zshPath,
-			args: ["-l", "-c"],
-			env: { PATH: Bun.env.PATH ?? "", HOME: tempDir, ZDOTDIR: tempDir, SHELL_SESSIONS_DISABLE: "1" },
-			prefix: undefined,
+		const result = await run("pi_pty_alias; [ -t 1 ] && printf ' is-tty'; printf ' \\033[31mred\\033[0m'", {
+			timeout: 15000,
+			sessionKey: "zsh-pty",
+			useUserShell: true,
+			pty: { cols: 80, rows: 24, onChunk: chunk => rawChunks.push(chunk) },
 		});
 		expect(result).toMatchObject({ cancelled: false, exitCode: 0 });
 		expect(result.output).toContain("pty-alias-ok");

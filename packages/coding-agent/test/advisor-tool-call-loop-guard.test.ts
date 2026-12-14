@@ -11,11 +11,7 @@ import {
 import type { AssistantMessage, Context, Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import {
-	ModelRegistry,
-	allowUnrestrictedChatProvidersForTest,
-	resetChatProviderRestrictionForTest,
-} from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import type { AdvisorConfig } from "@oh-my-pi/pi-coding-agent/advisor/advisor-config-types";
 import {
 	allowUnrestrictedChatProvidersForTest,
 	resetChatProviderRestrictionForTest,

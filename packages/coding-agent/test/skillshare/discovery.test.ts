@@ -84,7 +84,8 @@ describe("skillshare discovery provider", () => {
 			await fs.mkdir(cwd, { recursive: true });
 			const agentDir = repoRoot ? path.join(repoRoot, ".storoslop", "agent") : undefined;
 			if (agentDir) await fs.mkdir(agentDir, { recursive: true });
-			if (scenario === "foreign user") await fs.mkdir(path.join(foreign, ".storoslop", "agent"), { recursive: true });
+			if (scenario === "foreign user")
+				await fs.mkdir(path.join(foreign, ".storoslop", "agent"), { recursive: true });
 			if (scenario === "temp ceiling") {
 				vi.spyOn(os, "tmpdir").mockReturnValue(tempRoot);
 				await installed(path.join(tempRoot, ".storoslop"), "temporary", "mallory");

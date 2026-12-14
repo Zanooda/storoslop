@@ -51,12 +51,13 @@ describe("RPC queued-message editing", () => {
 			if (event.type === "turn_start") turnStarted.resolve();
 		});
 		try {
-			await client.prompt("start a long turn");
-			await withTimeout(agentStarted.promise, 10_000, "First turn never started streaming");
+			const id = await client.prompt("start a long turn");
+			await withTimeout(turnStarted.promise, 10_000, "First turn never started streaming");
 			// Fork: let the scripted model call start before the caller aborts. A
 			// resume that lands first leaves the mock's held response unconsumed, so
 			// the continuation reuses that held call instead of answering.
 			await Bun.sleep(500);
+			return id;
 		} finally {
 			unsubscribe();
 		}

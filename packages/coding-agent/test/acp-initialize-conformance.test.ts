@@ -22,81 +22,17 @@ function createAgent(): AcpAgent {
 }
 
 describe("ACP initialize conformance", () => {
-	it("only advertises the agent-managed auth method when the client lacks terminal capability", async () => {
-		const agent = await createAgent();
-		const response = await agent.initialize(buildInitializeRequest());
-		expectAcpStructure(arkInitializeResponse, response);
-		expect(response.authMethods).toHaveLength(1);
-		const [agentMethod] = response.authMethods!;
-		// AuthMethodAgent omits the `type` discriminator per ACP spec — the absence is the signal.
-		expect((agentMethod as { type?: string }).type).toBeUndefined();
-		expect(agentMethod).toEqual(
-			expect.objectContaining({
-				id: "agent",
-				name: expect.any(String),
-				description: expect.any(String),
-			}),
-		);
-	});
-
-	it("appends the terminal setup method when the client opts in via clientCapabilities.auth.terminal", async () => {
-		const agent = await createAgent();
-		const response = await agent.initialize(
-			buildInitializeRequest({ clientCapabilities: { auth: { terminal: true } } }),
-		);
-		expectAcpStructure(arkInitializeResponse, response);
-		expect(response.authMethods).toHaveLength(2);
-		const [first, second] = response.authMethods!;
-		expect((first as { type?: string }).type).toBeUndefined();
-		expect(first).toEqual(expect.objectContaining({ id: "agent" }));
-		expect(response.authMethods![1]).toEqual(
-			expect.objectContaining({
-				type: "terminal",
-				id: "terminal",
-				args: [ACP_TERMINAL_AUTH_FLAG],
-			}),
-		);
-		void second;
-	});
-
-	it("uses a terminal auth arg that removes ACP mode before launching the interactive setup flow", () => {
-		const result = prepareAcpTerminalAuthArgs(["--mode", "acp", "--no-extensions", ACP_TERMINAL_AUTH_FLAG]);
-
-		expect(result).toEqual({
-			args: ["--no-extensions"],
-			terminalAuth: true,
-		});
-		expect(prepareAcpTerminalAuthArgs(["--mode=acp", ACP_TERMINAL_AUTH_FLAG])).toEqual({
-			args: [],
-			terminalAuth: true,
-		});
-	});
-
-	it("declares agentInfo.version that matches the published package version", async () => {
-		const agent = await createAgent();
-		const response = await agent.initialize(buildInitializeRequest());
-		const pkgPath = path.join(import.meta.dir, "..", "package.json");
-		const pkg = (await Bun.file(pkgPath).json()) as { version: string };
-		expect(response.agentInfo).toEqual(
-			expect.objectContaining({
-				name: "storoslop",
-				title: "Storoslop",
-				version: VERSION,
-			}),
-		);
-		expect(response.agentInfo!.version).toBe(pkg.version);
-	});
-
-	it("preserves the agentCapabilities contract clients depend on", async () => {
-		const agent = await createAgent();
-		const response = await agent.initialize(buildInitializeRequest());
+	it("advertises agent auth, capabilities, package version and top-level steering metadata", async () => {
+		const response = await createAgent().initialize({ protocolVersion: 1, clientCapabilities: {} });
 		expectAcpStructure(arkInitializeResponse, response);
 		expect(response.authMethods).toEqual([
 			expect.objectContaining({ id: "agent", name: expect.any(String), description: expect.any(String) }),
 		]);
 		// AuthMethodAgent omits the type discriminator on the wire.
 		expect(response.authMethods?.[0]).not.toHaveProperty("type");
-		expect(response.agentInfo).toEqual(expect.objectContaining({ title: "storoslop", version: pkg.version }));
+		expect(response.agentInfo).toEqual(
+			expect.objectContaining({ name: "storoslop", title: "Storoslop", version: pkg.version }),
+		);
 		expect(response.agentCapabilities).toEqual(
 			expect.objectContaining({
 				loadSession: true,

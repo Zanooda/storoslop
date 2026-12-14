@@ -15,18 +15,12 @@ import {
 	type Message,
 } from "@oh-my-pi/pi-ai";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
 import {
 	ModelRegistry,
 	allowUnrestrictedChatProvidersForTest,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { parseModelString } from "@oh-my-pi/pi-coding-agent/config/model-selector";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { USER_INTERRUPT_LABEL, convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -536,7 +530,7 @@ function nextSessionEvent(session: AgentSession, type: AgentSessionEvent["type"]
 
 /** Runs `run` against a throwaway dir and auth DB, isolated from the shared fixture's keys and caches. */
 async function withScratchAuth(run: (dir: TempDir, auth: AuthStorage) => Promise<void>): Promise<void> {
-	using dir = TempDir.createSync("storoslop-fallback-scratch-");
+	using dir = TempDir.createSync("omp-fallback-scratch-");
 	const auth = await AuthStorage.create(path.join(dir.path(), "auth.db"));
 	try {
 		await run(dir, auth);
@@ -4277,11 +4271,9 @@ describe("AgentSession retry fallback", () => {
 		// routing is honoured for aggregator-shaped endpoints. A scoped registry
 		// (local to this test) exposes a storoslop model on an aggregator host so
 		// the role/chain below exercise "same provider+id, different route".
-		using tempDir = TempDir.createSync("@pi-retry-fallback-route-");
-		const authStorage = await AuthStorage.create(path.join(tempDir.path(), "auth.db"));
-		authStorage.keys.setRuntime("storoslop", "storoslop-test-key");
+		h.authStorage.keys.setRuntime("storoslop", "storoslop-test-key");
 		await Bun.write(
-			path.join(tempDir.path(), "routed-models.yml"),
+			path.join(h.tempDir.path(), "routed-models.yml"),
 			JSON.stringify({
 				providers: {
 					storoslop: {
@@ -4304,58 +4296,35 @@ describe("AgentSession retry fallback", () => {
 				},
 			}),
 		);
-		const routedRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "routed-models.yml"));
+		const routedRegistry = new ModelRegistry(h.authStorage, path.join(h.tempDir.path(), "routed-models.yml"));
+		h.registry = routedRegistry;
 		const routedModel = routedRegistry.find("storoslop", "glm-4.7");
 		if (!routedModel) {
 			throw new Error("Expected the scoped storoslop/glm-4.7 fixture to exist");
 		}
 		const routedPrimary = parseModelPattern("storoslop/glm-4.7@cerebras", [routedModel]).model;
-		if (!routedPrimary) {
-			throw new Error("Expected routed storoslop primary to resolve");
-		}
-
-		const mock = createMockModel();
-		const requestedModels: string[] = [];
-		const agent = new Agent({
-			getApiKey: model => `${model.provider}-test-key`,
-			initialState: { model: routedPrimary, systemPrompt: ["Test"], tools: [], messages: [] },
-			streamFn: (requestedModel, context, options) => {
-				const route = (requestedModel.compat as { openRouterRouting?: { only?: string[] } } | undefined)
-					?.openRouterRouting?.only?.[0];
-				const requested = `${requestedModel.provider}/${requestedModel.id}${route ? `@${route}` : ""}`;
-				requestedModels.push(requested);
-				if (requested === "storoslop/glm-4.7@cerebras") mock.push({ throw: "500 upstream is unwell" });
-				else mock.push({ content: [`ok:${requested}`] });
-				return mock.stream(requestedModel, context, options);
+		if (!routedPrimary) throw new Error("Expected routed storoslop primary to resolve");
+		const routes: string[] = [];
+		mockSchedulerWaitWithClock();
+		const { session } = h.fallback({
+			model: routedPrimary,
+			roles: { default: "storoslop/glm-4.7@cerebras" },
+			chains: ["storoslop/glm-4.7@chutes"],
+			settings: { "retry.maxRetries": 2 },
+			respond: model => {
+				const route = (model.compat as { openRouterRouting?: { only?: string[] } } | undefined)?.openRouterRouting
+					?.only?.[0];
+				const requested = `${sel(model)}${route ? `@${route}` : ""}`;
+				routes.push(requested);
+				return requested === "storoslop/glm-4.7@cerebras"
+					? { throw: "500 upstream is unwell" }
+					: { content: [`ok:${requested}`] };
 			},
 		});
 
-		// Same provider and id, different endpoint: a real change of request.
-		const settings = Settings.isolated({
-			"compaction.enabled": false,
-			"retry.baseDelayMs": 5,
-			"retry.maxRetries": 2,
-			"retry.fallbackChains": { default: ["storoslop/glm-4.7@chutes"] },
-		});
-		settings.setModelRole("default", "storoslop/glm-4.7@cerebras");
+		await turn(session, "Fail over to another route of the same model");
 
-		const session = new AgentSession({
-			agent,
-			sessionManager: SessionManager.inMemory(),
-			settings,
-			modelRegistry: routedRegistry,
-		});
-		try {
-			mockSchedulerWaitWithClock();
-
-			await session.prompt("Fail over to another route of the same model");
-			await session.waitForIdle();
-
-			expect(requestedModels).toContain("storoslop/glm-4.7@chutes");
-			expect(getLastAssistantMessage(session).stopReason).not.toBe("error");
-		} finally {
-			await session.dispose();
-			authStorage.close();
-		}
+		expect(routes).toContain("storoslop/glm-4.7@chutes");
+		expect(lastAssistant(session).stopReason).not.toBe("error");
 	});
 });

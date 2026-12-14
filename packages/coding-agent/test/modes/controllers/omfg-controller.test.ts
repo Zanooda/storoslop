@@ -70,7 +70,13 @@ function createHarness(runEphemeralTurn: RunEphemeralTurn, hasModel = true) {
 		showHookSelector: vi.fn(async () => "This project (.storoslop/rules)"),
 		showHookConfirm: vi.fn(async () => true),
 	} as unknown as InteractiveModeContext;
-	return { ctx, shell, rulesDir: path.join(projectDir, ".storoslop", "rules"), ttsrAddRule, registered: registered.promise };
+	return {
+		ctx,
+		shell,
+		rulesDir: path.join(projectDir, ".storoslop", "rules"),
+		ttsrAddRule,
+		registered: registered.promise,
+	};
 }
 
 describe("OmfgController", () => {

@@ -336,7 +336,10 @@ describe("runGcCommand blob sweep", () => {
 		// A relative --session-dir transcript outside the managed roots. GC runs from another cwd, so
 		// resolving the relative path from process.cwd() would miss this transcript and delete its blob.
 		const projectDir = path.join(root, "project");
-		await Bun.write(path.join(getTerminalSessionsDir(root), "tty-1"), `${projectDir}\n.storoslop-sessions/work.jsonl\n`);
+		await Bun.write(
+			path.join(getTerminalSessionsDir(root), "tty-1"),
+			`${projectDir}\n.storoslop-sessions/work.jsonl\n`,
+		);
 		await expectSweepScans(path.join(projectDir, ".storoslop-sessions", "work.jsonl"));
 	});
 
@@ -1501,7 +1504,9 @@ describe("runGcCommand session compression", () => {
 			expect(after.mtimeNs).toBe(before[index].mtimeNs);
 			expect(after.allocated).toBeLessThan(after.size);
 		}
-		expect((await fs.readdir(path.dirname(file))).filter(name => name.startsWith(".storoslop-gc-compress-"))).toEqual([]);
+		expect((await fs.readdir(path.dirname(file))).filter(name => name.startsWith(".storoslop-gc-compress-"))).toEqual(
+			[],
+		);
 
 		const rerun = await compressGc({ apply: true });
 		expect(rerun.compress).toMatchObject({ wouldCompress: 0, compressed: 0 });

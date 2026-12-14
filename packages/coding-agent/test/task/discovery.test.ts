@@ -30,7 +30,11 @@ function markdown(
 	return ["---", ...fields, "---", body].join("\n");
 }
 
-const OMP_AGENT_MD = markdown("storoslop-test-agent", "storoslop-native test agent.", "You are an storoslop task agent.");
+const OMP_AGENT_MD = markdown(
+	"storoslop-test-agent",
+	"storoslop-native test agent.",
+	"You are an storoslop task agent.",
+);
 const CLAUDE_AGENT_MD = markdown("cc-test-agent", "Claude Code agent.", "body", "sonnet", "Read, Grep");
 
 async function writeAgent(root: string, name: string, body: string): Promise<void> {

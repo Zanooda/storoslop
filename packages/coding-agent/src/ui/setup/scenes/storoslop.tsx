@@ -79,7 +79,9 @@ export const storoslopScene: SetupScene = {
 				context.finish("done");
 			} catch (cause) {
 				saving.set(false);
-				error.set(`Could not save your storoslop API key: ${cause instanceof Error ? cause.message : String(cause)}`);
+				error.set(
+					`Could not save your storoslop API key: ${cause instanceof Error ? cause.message : String(cause)}`,
+				);
 			}
 		};
 		const skip = (): void => {
@@ -112,7 +114,10 @@ export const storoslopScene: SetupScene = {
 					onPaste={paste => {
 						const { text: value, cursor } = untrack(line);
 						const clean = paste.text.replace(/[\r\n]+/g, "");
-						line.set({ text: `${value.slice(0, cursor)}${clean}${value.slice(cursor)}`, cursor: cursor + clean.length });
+						line.set({
+							text: `${value.slice(0, cursor)}${clean}${value.slice(cursor)}`,
+							cursor: cursor + clean.length,
+						});
 						return true;
 					}}
 				>

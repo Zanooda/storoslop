@@ -123,9 +123,7 @@ function paintWelcome(node: UiNode, cx: PaintContext): Block {
 		const beside = [...WORDMARK.map(row => theme.style("text strong", row)), version];
 		art = logo.map((row, index) => `${row}${spaces(LOCKUP_GAP)}${beside[index] ?? ""}`);
 	} else if (room >= LOGO_WIDTH) {
-		art = logo.map((row, index) =>
-			index === logo.length - 1 ? `${row}${spaces(LOCKUP_GAP)}${version}` : row,
-		);
+		art = logo.map((row, index) => (index === logo.length - 1 ? `${row}${spaces(LOCKUP_GAP)}${version}` : row));
 	}
 	const rows = centered(art, width);
 	const versionRow = rows[VERSION_ROW];

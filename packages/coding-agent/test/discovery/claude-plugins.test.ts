@@ -120,7 +120,9 @@ describe("listClaudePluginRoots", () => {
 		const ompPlugin = path.join(ctx.home, "plugins", "storoslop-owned");
 		const claudePlugin = path.join(ctx.home, "plugins", "claude-owned");
 		await writeFiles(ctx.home, {
-			"plugins/storoslop-owned/skills/storoslop-demo/SKILL.md": skillMd("name: storoslop-demo\ndescription: storoslop skill"),
+			"plugins/storoslop-owned/skills/storoslop-demo/SKILL.md": skillMd(
+				"name: storoslop-demo\ndescription: storoslop skill",
+			),
 			"plugins/claude-owned/skills/claude-demo/SKILL.md": skillMd("name: claude-demo\ndescription: Claude skill"),
 			".claude/plugins/installed_plugins.json": JSON.stringify({
 				version: 2,

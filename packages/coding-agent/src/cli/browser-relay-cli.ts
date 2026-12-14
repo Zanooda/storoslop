@@ -58,7 +58,9 @@ export async function runBrowserRelayCommand(args: BrowserRelayCommandArgs): Pro
 async function runSync(): Promise<void> {
 	const results = await syncRelayInstalls();
 	if (results.length === 0) {
-		console.log("No storoslop extension directories registered. Use `storoslop browser-relay install` to register one.");
+		console.log(
+			"No storoslop extension directories registered. Use `storoslop browser-relay install` to register one.",
+		);
 		return;
 	}
 	let failed = false;

@@ -5,6 +5,7 @@ import { AgentRegistry, MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry
 import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import { CURRENT_SESSION_VERSION } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { createSubagentSettings } from "@oh-my-pi/pi-coding-agent/task/executor";
+
 import { cfgAdvisorEnabled } from "@oh-my-pi/pi-coding-agent/advisor/settings";
 import {
 	cfgTaskAgentAdvisor,
@@ -13,16 +14,12 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task/settings";
 
 describe.skip("advisor.subagents migration", () => {
-	let agentDir = "";
-	afterEach(() => {
-		if (agentDir) fs.rmSync(agentDir, { recursive: true, force: true });
-	});
-
-	const load = async (configYml: string): Promise<Settings> => {
-		agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "storoslop-advisor-migration-"));
-		fs.writeFileSync(path.join(agentDir, "config.yml"), configYml);
-		return await Settings.loadReadOnly({ agentDir, cwd: agentDir });
-	};
+	async function load(config: string): Promise<Settings> {
+		await using dir = await TempDir.create("omp-advisor-migration-");
+		await Bun.write(dir.join("config.yml"), config);
+		const settings = await Settings.loadReadOnly({ agentDir: dir.path(), cwd: dir.path() });
+		return settings;
+	}
 
 	it.each([
 		["nested true", "advisor:\n  subagents: true\n", "on"],
@@ -82,7 +79,7 @@ function sessionFixtureJsonl(id: string): string {
 }
 
 it("registers nested advisor transcripts under the parent that owns them", async () => {
-	await using dir = await TempDir.create("storoslop-subagent-advisor-");
+	await using dir = await TempDir.create("omp-subagent-advisor-");
 	for (const [file, id] of [
 		["main.jsonl", "main"],
 		["main/__advisor.jsonl", "main-advisor"],

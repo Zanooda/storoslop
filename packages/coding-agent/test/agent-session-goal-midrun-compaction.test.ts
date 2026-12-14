@@ -83,17 +83,16 @@ function mockCompaction() {
 
 describe("AgentSession mid-run threshold compaction", () => {
 	let tempDir: TempDir;
-	let sharedDir: TempDir;
-	let sharedAuthStorage: AuthStorage;
-	let sharedModelRegistry: ModelRegistry;
-	const cleanups: Array<() => Promise<void>> = [];
+	let authStorage: AuthStorage;
+	let modelRegistry: ModelRegistry;
+	const sessions: AgentSession[] = [];
 
-	beforeAll(async () => {
-		sharedDir = TempDir.createSync("@pi-agent-goal-midrun-compaction-shared-");
-		sharedAuthStorage = await AuthStorage.create(path.join(sharedDir.path(), "auth.db"));
-		sharedAuthStorage.keys.setRuntime("anthropic", "test-key");
-		sharedAuthStorage.keys.setRuntime("storoslop", "test-key");
-		sharedModelRegistry = new ModelRegistry(sharedAuthStorage, path.join(sharedDir.path(), "models.yml"));
+	beforeAll(() => {
+		tempDir = TempDir.createSync("pi-agent-goal-midrun-compaction-");
+		authStorage = createInMemoryAuthStorage();
+		authStorage.keys.setRuntime("anthropic", "test-key");
+		authStorage.keys.setRuntime("storoslop", "test-key");
+		modelRegistry = new ModelRegistry(authStorage);
 	});
 
 	afterAll(() => {

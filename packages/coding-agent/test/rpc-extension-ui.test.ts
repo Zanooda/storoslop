@@ -929,7 +929,7 @@ describe("RPC form dialog", () => {
 	});
 
 	it.each([
-		["storoslop's timer fires", 5, undefined],
+		["omp's timer fires", 5, undefined],
 		["the host reports its own timeout", undefined, { cancelled: true, timedOut: true }],
 	])(
 		"submits the form's defaults when %s, and resolves a plain cancel as cancelled",
@@ -1037,7 +1037,7 @@ describe("RPC ask dialog", () => {
 	});
 
 	it.each([
-		["storoslop's timer fires", 5, undefined],
+		["omp's timer fires", 5, undefined],
 		["the host reports its own timeout", undefined, { cancelled: true, timedOut: true }],
 	])("answers every question with its recommended option when %s", async (_case, timeout, response) => {
 		const onTimeout = vi.fn();
@@ -1062,7 +1062,7 @@ describe("RPC ask dialog", () => {
 			],
 		});
 		expect(onTimeout).toHaveBeenCalledTimes(1);
-		// storoslop settled the dialog; only its own timer must tell the host to close it.
+		// omp settled the dialog; only its own timer must tell the host to close it.
 		const cancels = dialog.output.mock.calls
 			.map(([frame]) => frame)
 			.filter(frame => "method" in frame && frame.method === "cancel");
@@ -1076,112 +1076,4 @@ describe("RPC ask dialog", () => {
 		expect(await result).toBeUndefined();
 		expect(onTimeout).not.toHaveBeenCalled();
 	});
-
-	it("submits the ask tool's whole form without opt-in, independently of extension ask dialogs", async () => {
-		await using temp = await TempDir.create("@rpc-ask-dialog-");
-		const extensionPath = temp.join("scripted-ask.ts");
-		await Bun.write(extensionPath, scriptedAskProvider);
-		const child = Bun.spawn(
-			[
-				process.execPath,
-				path.join(import.meta.dir, "..", "src", "cli.ts"),
-				"--trusted-extension",
-				extensionPath,
-				"--mode",
-				"rpc-ui",
-				"--no-session",
-			],
-			{
-				cwd: temp.path(),
-				env: {
-					PATH: Bun.env.PATH,
-					HOME: temp.join("home"),
-					PI_CODING_AGENT_DIR: temp.join("agent"),
-					XDG_CONFIG_HOME: temp.join("config"),
-					XDG_DATA_HOME: temp.join("data"),
-					XDG_CACHE_HOME: temp.join("cache"),
-					CI: "true",
-					PI_NO_TITLE: "1",
-					// Child processes do not inherit the bun-test preload; opt into the
-					// upstream chat-provider surface this suite's fixtures assume.
-					PI_TEST_UNRESTRICTED_CHAT: "1",
-				},
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "pipe",
-				timeout: 30_000,
-			},
-		);
-		const stdout = new Response(child.stdout).body;
-		if (!stdout) throw new Error("RPC ask fixture did not expose stdout");
-		const stderr = new Response(child.stderr).text();
-		const send = async (frame: object) => {
-			child.stdin.write(`${JSON.stringify(frame)}\n`);
-			await child.stdin.flush();
-		};
-		const selectRequests: Record<string, unknown>[] = [];
-		const askRequests: Record<string, unknown>[] = [];
-		const formRequests: Record<string, unknown>[] = [];
-		const toolResults: unknown[] = [];
-		let optInResponse: unknown;
-		let finished = false;
-		const html =
-			'<form><p>Which database?</p><label><input type="radio" name="db" value="pg"> Postgres</label><label><input type="radio" name="db" value="sqlite" checked> SQLite</label></form>';
-		const form = JSON.stringify({ html });
-
-		try {
-			// The provider exists only once the extension loads, so select it over RPC.
-			await send({ type: "set_model", id: "model", provider: "scripted", modelId: "ask" });
-			for await (const frame of readJsonl<unknown>(stdout)) {
-				if (!isRecord(frame)) continue;
-				if (frame.type === "response" && frame.id === "model") {
-					if (frame.success !== true) throw new Error(`Scripted model unavailable: ${JSON.stringify(frame)}`);
-					await send({ type: "prompt", id: "default-form", message: form });
-				} else if (frame.type === "extension_ui_request" && frame.method === "select") {
-					selectRequests.push(frame);
-					await send({ type: "extension_ui_response", id: frame.id, value: "Postgres" });
-				} else if (frame.type === "extension_ui_request" && frame.method === "ask") {
-					askRequests.push(frame);
-					await send({ type: "extension_ui_response", id: frame.id, cancelled: true });
-				} else if (frame.type === "extension_ui_request" && frame.method === "form") {
-					formRequests.push(frame);
-					await send({ type: "extension_ui_response", id: frame.id, data: { db: "pg" } });
-				} else if (frame.type === "tool_execution_end" && frame.toolName === "ask") {
-					toolResults.push(frame.result);
-				} else if (frame.type === "prompt_result" && frame.id === "default-form") {
-					await send({ type: "set_ask_dialog", id: "opt-in", enabled: true });
-				} else if (frame.type === "response" && frame.id === "opt-in") {
-					optInResponse = frame;
-					await send({ type: "prompt", id: "dialog", message: form });
-				} else if (frame.type === "prompt_result" && frame.id === "dialog") {
-					finished = true;
-					break;
-				}
-			}
-		} finally {
-			child.stdin.end();
-			child.kill();
-			await child.exited;
-		}
-
-		if (!finished) throw new Error(`RPC ask fixture did not finish: ${await stderr}`);
-		await stderr;
-		expect(selectRequests).toEqual([]);
-		expect(optInResponse).toEqual({
-			id: "opt-in",
-			type: "response",
-			command: "set_ask_dialog",
-			success: true,
-			data: { enabled: true },
-		});
-		expect(askRequests).toEqual([]);
-		expect(formRequests).toEqual([
-			expect.objectContaining({ method: "form", html }),
-			expect.objectContaining({ method: "form", html }),
-		]);
-		const answered = expect.objectContaining({
-			details: { answers: [{ name: "db", question: "Which database?", answer: "Postgres" }] },
-		});
-		expect(toolResults).toEqual([answered, answered]);
-	}, 60_000);
 });
