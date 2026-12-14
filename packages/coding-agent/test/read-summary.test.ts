@@ -33,6 +33,7 @@ describe("read summary", () => {
 		// Outermost-only collection keeps small fixtures deterministically elided.
 		const settings = Settings.isolated({
 			"edit.mode": "hashline",
+			"read.summarize.enabled": true,
 			"read.summarize.minTotalLines": 0,
 			"read.summarize.unfoldUntil": 0,
 			"read.summarize.unfoldLimit": 0,
@@ -72,6 +73,23 @@ describe("read summary", () => {
 			expect(numbered.text).toContain(`1|${lines[0]}`);
 		},
 	);
+
+	it("defaults read.summarize.enabled to false and returns verbatim source", async () => {
+		await Bun.write(temp.join("fixture.ts"), ts);
+		const settings = Settings.isolated({
+			"edit.mode": "hashline",
+			"read.summarize.minTotalLines": 0,
+		});
+		const { content, details } = await new ReadTool(fileToolSession(temp.path(), settings)).execute("read", {
+			path: "fixture.ts",
+		});
+		const text = content
+			.filter(block => block.type === "text")
+			.map(block => block.text)
+			.join("\n");
+		expect(details?.summary).toBeUndefined();
+		expect(text).toContain("const clean = value.trim()");
+	});
 
 	it("compacts brace pairs into numbered summaries and gives resolved recovery ranges after suffix matching (#1046)", async () => {
 		const target = "project/src/fixture.ts";

@@ -22,6 +22,30 @@ export function globalMemoryPath(env?: NodeJS.ProcessEnv): string {
 	return path.join(memoryRoot(env), "MEMORY.md");
 }
 
+/** Directory holding on-demand cross-repo topic memory files. */
+export function topicsMemoryDir(env?: NodeJS.ProcessEnv): string {
+	return path.join(memoryRoot(env), "topics");
+}
+
+/** Normalize a topic slug for safe filesystem storage (`topics/<slug>.md`). */
+export function normalizeTopicSlug(raw: string): string {
+	const slug = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/^[._-]+|[._-]+$/g, "")
+		.slice(0, 64);
+	if (!slug || slug === "." || slug === "..") {
+		throw new Error(`Invalid memory topic slug: ${JSON.stringify(raw)}`);
+	}
+	return slug;
+}
+
+/** On-demand topic file under `~/.storoslop/memory/topics/<slug>.md`. */
+export function topicMemoryPath(topic: string, env?: NodeJS.ProcessEnv): string {
+	return path.join(topicsMemoryDir(env), `${normalizeTopicSlug(topic)}.md`);
+}
+
 /**
  * A stable per-project identity used to key a project's own MEMORY.md.
  *

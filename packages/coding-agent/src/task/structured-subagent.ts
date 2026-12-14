@@ -68,7 +68,8 @@ import {
 import { AgentOutputManager } from "./output-manager";
 import { ovnfsWorkspace } from "./ovnfs";
 import { spawnRootSessionId } from "./root-session";
-import { resolveSpawnPolicy, spawnDenial } from "./spawn-policy";
+import { isAutopromptAgentName } from "../autoprompt/governance";
+import { isAutopromptSpawningActive, resolveSpawnPolicy, spawnDenial } from "./spawn-policy";
 import type { AgentDefinition } from "./types";
 import type {
 	AgentProgress,
@@ -511,7 +512,12 @@ export async function resolveEffectiveSubagentPolicy(
 	const agents = [...discovery.agents, ...sessionAgents];
 	const agent = getAgent(agents, agentName);
 	if (!agent) {
-		const available = agents.map(candidate => candidate.name).join(", ") || "none";
+		const autopromptActive = isAutopromptSpawningActive(request.session);
+		const available =
+			agents
+				.filter(candidate => autopromptActive || !isAutopromptAgentName(candidate.name))
+				.map(candidate => candidate.name)
+				.join(", ") || "none";
 		const searched = discovery.searchedDirs?.map(dir => shortenPath(dir)).join(", ") || "none";
 		throw new StructuredSubagentError(
 			"preflight",
@@ -808,6 +814,7 @@ function buildExecutorOptions(
 		artifactsDir: lease.artifactsDir,
 		enableLsp: policy.enableLsp,
 		enableIrc: policy.enableIrc,
+		autopromptActive: isAutopromptSpawningActive(session),
 		maxRuntimeMs: request.maxRuntimeMs,
 		restrictToolNames,
 		// The opt-in belongs to a restricted parent; plan mode restricting an

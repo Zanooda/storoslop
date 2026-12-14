@@ -8,7 +8,7 @@ test("explicit mode overrides the inferred cache policy", () => {
 	expect(shouldEnableAppendOnlyContext("off", { ...proxy, provider: "google" })).toBe(false);
 });
 
-test.each(["deepseek", "google", "google-vertex", "ollama-cloud", "llama.cpp"])(
+test.each(["deepseek", "google", "google-vertex", "ollama-cloud", "llama.cpp", "storoslop"])(
 	"enables append-only for %s even behind a public proxy",
 	provider => expect(shouldEnableAppendOnlyContext("auto", { ...proxy, provider })).toBe(true),
 );

@@ -3327,26 +3327,43 @@ export class SessionTools {
 		}
 	}
 
+	#fileMemorySnapshot: { sessionKey: string; cwd: string; block: string | null } | undefined;
+
 	/**
 	 * Append the ambient file-based memory (global + current project) to a
 	 * resolved start prompt, so memory is present every turn without an explicit
 	 * recall — Claude-Code-style. Always-on; independent of `memory.backend`.
+	 *
+	 * Snapshotted once per `(sessionId, cwd)` so mid-session `memory` writes do
+	 * not mutate the system prompt and invalidate prefix KV caches.
 	 */
 	async #appendFileMemoryToPrompt(prompt: string[]): Promise<string[]> {
 		const cwd = this.#host.sessionManager.getCwd();
-		let project: ProjectKey | null = null;
-		try {
-			project = await deriveProjectKey(cwd);
-		} catch {
-			project = null;
+		const sessionKey = this.#host.sessionManager.getSessionId();
+		let block: string | null;
+		if (
+			this.#fileMemorySnapshot &&
+			this.#fileMemorySnapshot.sessionKey === sessionKey &&
+			this.#fileMemorySnapshot.cwd === cwd
+		) {
+			block = this.#fileMemorySnapshot.block;
+		} else {
+			let project: ProjectKey | null = null;
+			try {
+				project = await deriveProjectKey(cwd);
+			} catch {
+				project = null;
+			}
+			const [globalText, projectText] = [await readMemory(null), project ? await readMemory(project) : undefined];
+			const built = [
+				projectText ? `<memory scope="project">\n${projectText}\n</memory>` : undefined,
+				globalText ? `<memory scope="global">\n${globalText}\n</memory>` : undefined,
+			]
+				.filter(Boolean)
+				.join("\n\n");
+			block = built || null;
+			this.#fileMemorySnapshot = { sessionKey, cwd, block };
 		}
-		const [globalText, projectText] = [await readMemory(null), project ? await readMemory(project) : undefined];
-		const block = [
-			projectText ? `<memory scope="project">\n${projectText}\n</memory>` : undefined,
-			globalText ? `<memory scope="global">\n${globalText}\n</memory>` : undefined,
-		]
-			.filter(Boolean)
-			.join("\n\n");
 		if (!block) return prompt;
 		const last = [...prompt];
 		last[last.length - 1] = `${last[last.length - 1]}\n\n${block}`;

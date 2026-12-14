@@ -428,6 +428,11 @@ import {
 } from "../extensibility/settings";
 import { renderGuidedGoalInterview } from "../goals/guided-interview";
 import { cfgGoalContinuationModes, cfgGoalEnabled } from "../goals/settings";
+import {
+	evaluateAutopromptCompletion,
+	isAutopromptTerminalFailureText,
+	renderAutopromptContinuationPrompt,
+} from "../autoprompt/governance";
 import { type GoalModeState, goalContinuationActivity, goalFromModeData } from "../goals/state";
 import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../plan-mode/settings";
 import { cfgStreamRedactPatterns } from "../stream/settings";
@@ -1467,6 +1472,10 @@ export class InteractiveMode implements InteractiveModeContext {
 	#pendingGoalContinuationTurns = 0;
 	#previousGoalContinuationActivity: string | undefined;
 	#goalSuppressNextContinuation = false;
+	#autopromptContinuationTimer: NodeJS.Timeout | undefined;
+	#pendingAutopromptContinuationTurns = 0;
+	#previousAutopromptContinuationActivity: string | undefined;
+	#autopromptSuppressNextContinuation = false;
 	#planModePreviousModelState: PlanPreModelState | undefined;
 	#pendingModelSwitch: { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined;
 	#pendingPlanModelSwitch = false;
@@ -2479,6 +2488,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			target === this.session &&
 			(this.#goalContinuationTimer !== undefined ||
 				this.#pendingGoalContinuationTurns > 0 ||
+				this.#autopromptContinuationTimer !== undefined ||
+				this.#pendingAutopromptContinuationTurns > 0 ||
 				this.#loopAutoSubmitTimer !== undefined ||
 				this.#pendingLoopIterations > 0);
 		this.#idleMaintenanceActivity.presentRecap = recap => this.#eventController.presentIdleRecap(recap);
@@ -2736,6 +2747,7 @@ export class InteractiveMode implements InteractiveModeContext {
 					}
 				}
 				void this.#handleGoalSessionEvent(event);
+				void this.#handleAutopromptSessionEvent(event);
 			}),
 			cfgLiveUiSettings.listen(this.settings, (next, previous) => this.#applyUiSettingChanges(next, previous)),
 			cfgModelRoles.listen(this.settings, () => this.#reapplyPlanModeModelOnRoleChange()),
@@ -3072,6 +3084,106 @@ export class InteractiveMode implements InteractiveModeContext {
 			this.#goalContinuationTimer = undefined;
 			this.syncIdleMaintenanceView();
 		}
+	}
+
+	cancelAutopromptContinuation(): void {
+		if (this.#autopromptContinuationTimer) {
+			clearTimeout(this.#autopromptContinuationTimer);
+			this.#autopromptContinuationTimer = undefined;
+			this.syncIdleMaintenanceView();
+		}
+	}
+
+	#autopromptContinuationReady(): boolean {
+		if (!this.onInputCallback) return false;
+		if (this.#pendingSubmittedInput) return false;
+		if (this.#composerHasDraft()) return false;
+		const state = this.session.getAutopromptState();
+		if (!state?.enabled) return false;
+		// Live subagents/jobs auto-deliver and wake the session; do not interrupt them.
+		if ((this.session.getAsyncJobSnapshot()?.running.length ?? 0) > 0) return false;
+		return true;
+	}
+
+	async #handleAutopromptSessionEvent(event: AgentSessionEvent): Promise<void> {
+		if (event.type === "agent_start") {
+			this.cancelAutopromptContinuation();
+			return;
+		}
+		if (event.type === "message_start" && event.message.role === "user" && !event.message.synthetic) {
+			this.#autopromptSuppressNextContinuation = false;
+			this.#previousAutopromptContinuationActivity = undefined;
+			return;
+		}
+		if (event.type !== "agent_end") return;
+		const state = this.session.getAutopromptState();
+		if (!state?.enabled) {
+			this.cancelAutopromptContinuation();
+			return;
+		}
+		if (this.#pendingAutopromptContinuationTurns > 0) {
+			this.#pendingAutopromptContinuationTurns--;
+			const activity = goalContinuationActivity(event.messages);
+			this.#autopromptSuppressNextContinuation =
+				activity.length === 0 || activity === this.#previousAutopromptContinuationActivity;
+			this.#previousAutopromptContinuationActivity = activity;
+		} else {
+			this.#autopromptSuppressNextContinuation = false;
+			this.#previousAutopromptContinuationActivity = undefined;
+		}
+
+		// Extract the conductor's final assistant text to honor explicit `FAILED:` verdicts.
+		const lastAssistantText = [...event.messages]
+			.reverse()
+			.filter(msg => msg.role === "assistant")
+			.map(msg =>
+				msg.content
+					.filter((part): part is { type: "text"; text: string } => part.type === "text")
+					.map(part => part.text)
+					.join("\n"),
+			)[0];
+		if (lastAssistantText && isAutopromptTerminalFailureText(lastAssistantText)) {
+			await this.session.setAutopromptState(undefined);
+			this.cancelAutopromptContinuation();
+			return;
+		}
+
+		if (
+			this.loopModeEnabled ||
+			this.goalModeEnabled ||
+			this.planModeEnabled ||
+			this.#isShuttingDown ||
+			this.#autopromptSuppressNextContinuation ||
+			!this.#autopromptContinuationReady()
+		) {
+			return;
+		}
+
+		const status = await evaluateAutopromptCompletion(state.run);
+		if (status.done) {
+			await this.session.setAutopromptState(undefined);
+			this.cancelAutopromptContinuation();
+			return;
+		}
+
+		const continuationPrompt = renderAutopromptContinuationPrompt(state.run, status.reasons);
+		this.cancelAutopromptContinuation();
+		this.#autopromptContinuationTimer = setTimeout(() => {
+			this.#autopromptContinuationTimer = undefined;
+			try {
+				if (this.#isShuttingDown || this.#isAutoSubmitBlocked() || !this.#autopromptContinuationReady()) return;
+				this.#pendingAutopromptContinuationTurns++;
+				this.onInputCallback!(
+					this.startPendingSubmission({
+						text: continuationPrompt,
+						customType: "autoprompt-continuation",
+						display: false,
+					}),
+				);
+			} finally {
+				this.syncIdleMaintenanceView();
+			}
+		}, 800);
 	}
 
 	disableGoalMode(message?: string): void {
@@ -6725,6 +6837,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#cancelTodoAutoClearTimer();
 		this.#cancelObserverUiSyncTimer();
 		this.cancelGoalContinuation();
+		this.cancelAutopromptContinuation();
 		clearInterval(this.#jobsSheetTimer);
 		this.#jobsSheetTimer = undefined;
 		this.#sttController?.dispose();
@@ -6846,6 +6959,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#abortLoopCondition();
 		this.#cancelLoopAutoSubmit();
 		this.cancelGoalContinuation();
+		this.cancelAutopromptContinuation();
 		try {
 			await this.session.abort();
 			await this.#liveCommandController.stop();
@@ -6964,6 +7078,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#abortLoopCondition();
 		this.#cancelLoopAutoSubmit();
 		this.cancelGoalContinuation();
+		this.cancelAutopromptContinuation();
 
 		// Report progress only once the teardown itself lingers.
 		const stillClosingTimer = setTimeout(() => {

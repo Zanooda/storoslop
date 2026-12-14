@@ -69,6 +69,8 @@ import { buildSkillPromptMessage, filterSkillsByAllowlist, type Skill } from "..
 import type { HindsightSessionStateApi } from "../hindsight/state";
 import type { LocalProtocolOptions } from "../internal-urls";
 import { IrcBus } from "../irc/bus";
+import { isAutopromptAgentName } from "../autoprompt/governance";
+import { effectiveMaxRecursionDepth, resolveSpawnPolicy } from "./spawn-policy";
 import { parseAgentMcp } from "../discovery/helpers";
 import type { MCPManagerApi, MCPToolGrant, MCPToolScope } from "../mcp/manager";
 import { intersectMCPServers, scopeMCPManager, unscopeMCPManager } from "../mcp/server-scope";
@@ -585,6 +587,8 @@ export interface ExecutorOptions {
 	outputSchemaOverridesAgent?: boolean;
 	/** Parent task recursion depth (0 = top-level, 1 = first child, etc.) */
 	taskDepth?: number;
+	/** Whether this spawn belongs to an active `/autoprompt` orchestration run. */
+	autopromptActive?: boolean;
 	/**
 	 * Override the `task.maxRuntimeMs` wall-clock cap for this run. When provided
 	 * it wins over the settings value; `0` disables the per-subagent wall-clock
@@ -5139,6 +5143,8 @@ interface WarmReviveCapture {
 	parentArtifactManager: ArtifactManagerApi | undefined;
 	/** Todos are parent-owned and stripped from subagents, except under prewalk (its todo gate needs them). */
 	keepTodo: boolean;
+	/** Whether `task` stays enabled on revival (false when spawning is disabled for this subagent). */
+	keepTask: boolean;
 	wake: IrcWakeTurnMonitorOptions;
 	/** Exact agent name the live `task.agentAccountPools` entry is looked up by on revive. */
 	agentName: string;
@@ -5355,7 +5361,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
 			trackSubagentIrcRoster(revived, capture.spec.prompt);
 			trackSubagentSkillVisibility(revived, capture);
 			const withoutParentOwnedTools = (toolNames: string[]): string[] =>
-				capture.keepTodo ? toolNames : toolNames.filter(name => name !== "todo");
+				toolNames.filter(name => (capture.keepTodo || name !== "todo") && (capture.keepTask || name !== "task"));
 			// Strip what the spawn stripped, before extensions start: the rebuilt session enables its defaults again.
 			const revivedToolNames = revived.getEnabledToolNames();
 			const subagentToolNames = withoutParentOwnedTools(revivedToolNames);
@@ -5525,6 +5531,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	const advisorRolePattern = advisorSelection?.model
 		? resolveAgentAdvisorRolePattern(advisorSelection.model, settings)
 		: undefined;
+	const autopromptActive = options.autopromptActive === true || isAutopromptAgentName(agent.name);
+	const maxRecursionDepth = effectiveMaxRecursionDepth(cfgTaskMaxRecursionDepth.get(settings), autopromptActive);
 	const subagentSettings = createSubagentSettings(
 		settings,
 		{
@@ -5533,6 +5541,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			...subagentLspWritethroughSettings(settings),
 			...(agent.readSummarize === false ? { "read.summarize.enabled": false } : undefined),
 			...(agent.memory === false ? MEMORY_OFF_SETTINGS : undefined),
+			...(autopromptActive ? { "task.maxRecursionDepth": maxRecursionDepth } : undefined),
 			// Isolated runs must not expose roots outside the worktree.
 			...(worktree !== undefined ? { "workspace.additionalDirectories": [] } : undefined),
 			...(advisorSelection ? { "advisor.enabled": true } : undefined),
@@ -5542,7 +5551,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		},
 		options.parentServiceTier,
 	);
-	const maxRecursionDepth = cfgTaskMaxRecursionDepth.get(settings);
 	const maxRuntimeMs = Math.max(0, Math.trunc(Number(options.maxRuntimeMs ?? cfgTaskMaxRuntimeMs.get(settings)) || 0));
 	// TTL before an adopted idle subagent is parked by the lifecycle manager.
 	// <= 0 disables parking (the session stays live until process teardown).
@@ -5556,18 +5564,27 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	const restrictToolNames = options.restrictToolNames === true;
 	const atMaxDepth = maxRecursionDepth >= 0 && childDepth >= maxRecursionDepth;
 
+	const spawnsEnv = atMaxDepth
+		? ""
+		: agent.spawns === undefined
+			? ""
+			: agent.spawns === "*"
+				? "*"
+				: agent.spawns.join(",");
+	const spawningAllowed = resolveSpawnPolicy(spawnsEnv).enabled;
+
 	// Add tools if specified. Unstructured runs never get `yield`, even when
 	// the frontmatter lists it.
 	let toolNames: string[] | undefined;
 	if (agent.tools) {
 		toolNames = structured ? agent.tools : agent.tools.filter(name => name !== "yield");
-		// Auto-include task tool if spawns defined but task not in tools
-		if (agent.spawns !== undefined && !toolNames.includes("task") && !atMaxDepth) {
+		// Auto-include task tool if spawns enabled but task not in tools
+		if (spawningAllowed && !toolNames.includes("task")) {
 			toolNames = [...toolNames, "task"];
 		}
 	}
 
-	if (atMaxDepth && toolNames?.includes("task")) {
+	if (!spawningAllowed && toolNames?.includes("task")) {
 		toolNames = toolNames.filter(name => name !== "task");
 	}
 	if (toolNames?.includes("exec")) {
@@ -5578,7 +5595,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		toolNames = Array.from(new Set(expanded));
 	}
 	// Agents that can start background work (`task`, `bash`) need `wait` to block on it;
-	// without it they `sleep`. Runs after `exec` expansion and the max-depth `task` strip.
+	// without it they `sleep`. Runs after `exec` expansion and the spawn-disabled `task` strip.
 	// `createTools` still drops it when no wake source (async/IRC/services) is enabled.
 	// Restricted sessions own their explicit list and are never widened.
 	if (
@@ -5597,13 +5614,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 
 	const modelPatterns = normalizeModelPatterns(modelOverride ?? agent.model);
 	const sessionFile = subtaskSessionFile ?? null;
-	const spawnsEnv = atMaxDepth
-		? ""
-		: agent.spawns === undefined
-			? ""
-			: agent.spawns === "*"
-				? "*"
-				: agent.spawns.join(",");
 
 	const lspEnabled = enableLsp ?? true;
 	const skipPythonPreflight = Array.isArray(toolNames) && !toolNames.includes("eval");
@@ -6250,7 +6260,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// Todos are parent-owned bookkeeping and stripped from subagents —
 			// except under prewalk, whose plan nudge + todo gate require the
 			// subagent to commit its own todo list before the hand-off.
-			const isParentOwnedTool = (name: string): boolean => !prewalk && name === "todo";
+			// `task` is stripped whenever spawning is disabled for this subagent so
+			// leaf agents do not carry a dead ~2K-token tool schema or hit preflight errors.
+			const isParentOwnedTool = (name: string): boolean =>
+				(!prewalk && name === "todo") || (!spawningAllowed && name === "task");
 			if (sessionFile !== null) {
 				const reviveCapture: WarmReviveCapture = {
 					sessionFile,
@@ -6261,6 +6274,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					settings: captureSubagentSettings(settings, subagentSettings),
 					parentArtifactManager: options.parentArtifactManager,
 					keepTodo: prewalk !== undefined,
+					keepTask: spawningAllowed,
 					wake: wakeOptions,
 					agentName: agent.name,
 					pendingCacheCandidate: undefined,

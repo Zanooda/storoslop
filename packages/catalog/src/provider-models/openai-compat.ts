@@ -3635,7 +3635,7 @@ export const STOROSLOP_STATIC_MODELS: readonly ModelSpec<"openai-completions">[]
 			mode: "effort",
 			efforts: [Effort.Low, Effort.High, Effort.XHigh, Effort.Max],
 		},
-		cost: { input: 0.14, output: 0.28, cacheRead: 0.028, cacheWrite: 0 },
+		cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 },
 		contextWindow: 1_048_576,
 		maxTokens: 131_072,
 		compat: {

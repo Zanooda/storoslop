@@ -1,2 +1,2 @@
-Results auto-deliver; NEVER poll.{% if waitTool %} Completely blocked? Call `wait` until it returns the first settled job you started.{% endif %}
+Results auto-deliver; NEVER poll.{% if waitTool %}{% if endTurn %} Nothing else to do while jobs run? End your turn; results auto-deliver and wake you. Use `wait` only when you must have a result before answering.{% else %} Completely blocked? Call `wait` until it returns the first settled job you started.{% endif %}{% endif %}
 `completed`: subagent yielded successfully; claimed artifacts unverified.

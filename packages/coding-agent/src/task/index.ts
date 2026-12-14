@@ -41,7 +41,13 @@ import { IrcBus } from "../irc/bus";
 import { isSessionIrcEnabled } from "../irc/messaging";
 import { isReadOnlyAgent } from "./read-only-policy";
 import { formatTaskResultSummary } from "./result-summary";
-import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
+import { isAutopromptAgentName } from "../autoprompt/governance";
+import {
+	effectiveMaxRecursionDepth,
+	isAutopromptSpawningActive,
+	isScoutSpawnable,
+	resolveSpawnPolicy,
+} from "./spawn-policy";
 import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
 import type { AgentProgress, SingleResult, TaskItem, TaskParams, TaskToolDetails } from "./task-details";
 import { AsyncJobError, type AsyncJobManagerApi } from "../async";
@@ -160,6 +166,8 @@ interface TaskDescriptionOptions {
 	asyncGuidance: string;
 	parentSpawns: string;
 	strictSchemaDefault: boolean;
+	/** Whether Autoprompt (`ap-*`) agents should be advertised in `# Available Agents`. */
+	autopromptActive: boolean;
 	/** Resolves `task.agentModelOverrides` and role aliases so each agent names the model it runs on. */
 	settings: Settings;
 }
@@ -171,6 +179,9 @@ function renderDescription(options: TaskDescriptionOptions): string {
 	const agents = [...options.agents, ...options.sessionAgents];
 	let filteredAgents =
 		options.disabledAgents.length > 0 ? agents.filter(agent => !options.disabledAgents.includes(agent.name)) : agents;
+	if (!options.autopromptActive) {
+		filteredAgents = filteredAgents.filter(agent => !isAutopromptAgentName(agent.name));
+	}
 	if (spawningDisabled) {
 		filteredAgents = [];
 	} else if (spawnPolicy.allowedAgents !== null) {
@@ -910,6 +921,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	get delegationGuidance(): string {
 		return prompt.render(taskAsyncContractTemplate, {
 			waitTool: hasWaitTool(this.session),
+			endTurn: this.session.tuiTranscript === true,
 		});
 	}
 
@@ -949,6 +961,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			asyncGuidance: this.delegationGuidance,
 			parentSpawns: this.session.getSessionSpawns() ?? "*",
 			strictSchemaDefault: this.session.outputSchemaMode === "strict",
+			autopromptActive: isAutopromptSpawningActive(this.session),
 			settings: this.session.settings,
 		});
 	}
@@ -1253,7 +1266,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			adopted.delete(index);
 		}
 		const depthCapacity = canSpawnAtDepth(
-			cfgTaskMaxRecursionDepth.get(this.session.settings),
+			effectiveMaxRecursionDepth(
+				cfgTaskMaxRecursionDepth.get(this.session.settings),
+				isAutopromptSpawningActive(this.session),
+			),
 			this.session.taskDepth ?? 0,
 		);
 		const ircEnabled = isSessionIrcEnabled(this.session);

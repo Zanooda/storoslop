@@ -120,6 +120,11 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 				tools: ["read", "task", "wait"],
 				peers: false,
 			},
+			{
+				agent: { ...taskAgent, tools: ["read", "task"] },
+				tools: ["read"],
+				peers: false,
+			},
 			{ agent: { ...taskAgent, tools: ["read", "bash"] }, restrictToolNames: true, tools: ["read", "bash"] },
 		];
 

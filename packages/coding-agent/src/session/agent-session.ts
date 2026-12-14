@@ -237,6 +237,7 @@ import {
 import { expandSlashCommand, type FileSlashCommand, loadSlashCommands } from "../extensibility/slash-commands";
 import { normalizeToolEventInput, resolveToolEventInput } from "../extensibility/tool-event-input";
 import { GoalRuntime } from "../goals/runtime";
+import { AUTOPROMPT_MODE_NAME, type AutopromptActiveState, parseAutopromptModeData } from "../autoprompt/governance";
 import type { GoalModeState, GoalTokenUsage } from "../goals/state";
 import type { HindsightSessionState } from "../hindsight/state";
 import {
@@ -1425,6 +1426,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#vibeModeState: VibeModeState | undefined;
 	#preciseModeState: PreciseModeState | undefined;
 	#goalModeState: GoalModeState | undefined;
+	#autopromptState: AutopromptActiveState | undefined;
 	#goalRuntime: GoalRuntime;
 	readonly #advisors: SessionAdvisors;
 	/** Resolves once the resume-time advisor spend backfill settles. */
@@ -2683,6 +2685,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (typeof entry.data?.approvedPlanFilePath === "string") {
 				this.#planReferencePath = entry.data.approvedPlanFilePath;
 				this.#planReferenceApproved = true;
+				break;
+			}
+		}
+		// Restore active `/autoprompt` mode from the most recent relevant `mode_change`.
+		for (const entry of this.sessionManager.getBranch().reverse()) {
+			if (entry.type !== "mode_change") continue;
+			if (entry.mode === AUTOPROMPT_MODE_NAME) {
+				this.#autopromptState = parseAutopromptModeData(entry.data);
+				break;
+			}
+			if (entry.mode === "none" && entry.data?.autopromptEnded === true) {
 				break;
 			}
 		}
@@ -9890,6 +9903,33 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	setGoalModeState(state: GoalModeState | undefined): void {
 		this.#goalModeState = state;
+	}
+
+	getAutopromptState(): AutopromptActiveState | undefined {
+		return this.#autopromptState;
+	}
+
+	async setAutopromptState(state: AutopromptActiveState | undefined, options?: { persist?: boolean }): Promise<void> {
+		const prevEnabled = this.#autopromptState?.enabled === true;
+		const nextEnabled = state?.enabled === true;
+		this.#autopromptState = state;
+		if (options?.persist !== false) {
+			if (nextEnabled && state) {
+				this.sessionManager.appendModeChange(AUTOPROMPT_MODE_NAME, {
+					root: state.run.root,
+					promptsHash: state.run.promptsHash,
+					promptsBytes: state.run.promptsBytes,
+					nonce: state.run.nonce,
+					mode: state.mode,
+					maxSubs: state.maxSubs,
+				});
+			} else if (prevEnabled) {
+				this.sessionManager.appendModeChange("none", { autopromptEnded: true });
+			}
+		}
+		if (prevEnabled !== nextEnabled && !this.#isDisposed) {
+			await this.refreshBaseSystemPrompt();
+		}
 	}
 
 	getVibeModeState(): VibeModeState | undefined {

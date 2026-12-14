@@ -329,7 +329,7 @@ export const cfgReadRenderMarkdown = register({
 export const cfgReadSummarizeEnabled = register({
 	id: "read.summarize.enabled",
 	type: "boolean",
-	default: true,
+	default: false,
 	ui: {
 		tab: "files",
 		group: "Read Summaries",

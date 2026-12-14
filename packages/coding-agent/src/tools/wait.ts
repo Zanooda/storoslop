@@ -54,7 +54,7 @@ const waitSchema = type({});
  * returns still hit a warm cache with far fewer requests per hour of waiting
  * (live job progress still streams to the UI via `onUpdate` every 500ms).
  */
-const WAIT_SHORT_MS = 5_000;
+const WAIT_SHORT_MS = 30_000;
 const WAIT_TOP_MIN_MS = 4 * 60_000;
 /** How long before its cache entry expires a wait's top window returns. */
 const WAIT_CACHE_MARGIN_MS = 60_000;

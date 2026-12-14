@@ -324,10 +324,10 @@ describe("wait", () => {
 		expect(jobs.find(job => job.id === running.id)).toMatchObject({ status: "running" });
 	});
 
-	test("a fresh job gets 5s, then back-to-back waits get the long window", async () => {
+	test("a fresh job gets 30s, then back-to-back waits get the long window", async () => {
 		const { manager, job } = idleJob();
 		const tool = new WaitTool(session(manager));
-		const first = await elapse(tool, 5_000);
+		const first = await elapse(tool, 30_000);
 		expect(first.useless).toBe(true);
 		expect(first.noop).not.toBe(true);
 		expect(first.details?.jobs?.[0]).toMatchObject({ id: job.id, status: "running" });
@@ -346,7 +346,7 @@ describe("wait", () => {
 		expect(manager.getJob(job.id)?.foregroundWindowSpent).toBe(false);
 		expect(second.foregroundWindowSpent).toBe(false);
 		vi.advanceTimersByTime(60_000);
-		await elapse(tool, 5_000);
+		await elapse(tool, 30_000);
 	});
 
 	test("a message interrupt after admission does not restore the foreground credit", async () => {
@@ -358,15 +358,15 @@ describe("wait", () => {
 		expect(manager.getJob(job.id)?.foregroundWindowSpent).toBe(false);
 		controller.abort(TOOL_INTERRUPT_ABORT_REASON);
 		expect((await waiting).details).toMatchObject({ interrupted: true });
-		await elapse(tool, 5_000);
+		await elapse(tool, 30_000);
 	});
 
 	test("news or a minute away from wait restarts the ladder at the floor", async () => {
 		const { manager } = idleJob();
 		const tool = new WaitTool(session(manager));
-		await elapse(tool, 5_000);
+		await elapse(tool, 30_000);
 		vi.advanceTimersByTime(60_000);
-		expect(notice(await elapse(tool, 5_000))).toBeUndefined();
+		expect(notice(await elapse(tool, 30_000))).toBeUndefined();
 		await elapse(tool, 240_000);
 		const lint = runningJob(manager, "lint");
 		const woke = tool.execute("wait-news", {});
@@ -375,7 +375,7 @@ describe("wait", () => {
 		await flushMicrotasks();
 		vi.advanceTimersByTime(1_500);
 		expect((await woke).useless).toBeUndefined();
-		expect(notice(await elapse(tool, 5_000))).toBeUndefined();
+		expect(notice(await elapse(tool, 30_000))).toBeUndefined();
 	});
 
 	test("a fresh job wait in the top-level interactive session skips the short window", async () => {
@@ -385,7 +385,7 @@ describe("wait", () => {
 		);
 		expect(notice(await elapse(interactive, 240_000))).toBeUndefined();
 		expect(notice(await elapse(interactive, 240_000))).toBeDefined();
-		await elapse(new WaitTool(session(manager)), 5_000);
+		await elapse(new WaitTool(session(manager)), 30_000);
 	});
 
 	// The wait consumes the result, so the push parked on the yield queue cannot arrive: calling it
@@ -1165,7 +1165,7 @@ describe("wait", () => {
 			vi.useFakeTimers();
 			for (const value of ["none", "1h"]) {
 				const tool = new WaitTool(session(undefined, "Child", false, idleTimeout(value)));
-				expect((await elapse(tool, 5_000)).useless).toBe(true);
+				expect((await elapse(tool, 30_000)).useless).toBe(true);
 				expect((await elapse(tool, 240_000)).useless).toBe(true);
 			}
 		});
@@ -1184,7 +1184,7 @@ describe("wait", () => {
 			if (kind === "reply") await ask();
 			vi.useFakeTimers();
 			const tool = cached(manager, kind === "job" ? "Main" : "Child", ttlMs);
-			expect((await elapse(tool, 5_000)).useless).toBe(true);
+			expect((await elapse(tool, 30_000)).useless).toBe(true);
 			expect((await elapse(tool, topMs)).useless).toBe(true);
 		});
 
@@ -1202,7 +1202,7 @@ describe("wait", () => {
 			await send("Main", "Peer", "which codeword?");
 			vi.useFakeTimers();
 			const tool = new WaitTool(session(new AsyncJobManager({}), "Main", false, { tuiTranscript: true }));
-			const text = report(await elapse(tool, 5_000));
+			const text = report(await elapse(tool, 30_000));
 			expect(text).toContain("`Child` is waiting on you");
 			expect(text).not.toContain("End your turn");
 		});

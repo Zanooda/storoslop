@@ -9,8 +9,7 @@
 
 import autopromptSkillMd from "../prompts/autoprompt/skill.md" with { type: "text" };
 import type { AutopromptMode } from "./args";
-import type { AutopromptRunState } from "./governance";
-import { PROMPTS_FILE, ROADMAP_FILE } from "./governance";
+import { type AutopromptRunState, missionPointer, PROMPTS_FILE, ROADMAP_FILE } from "./governance";
 
 export interface AutopromptSeed {
 	state: AutopromptRunState;
@@ -48,7 +47,7 @@ const PERSONAS = [
 
 /** The mission-pointer token block every brief verifies before acting. */
 export function buildMissionPointerBlock(state: AutopromptRunState): string {
-	return `path=${PROMPTS_FILE} hash=sha256:${state.promptsHash} bytes=${state.promptsBytes} nonce=${state.nonce}`;
+	return missionPointer(state);
 }
 
 /** The full text seeded into the session as the conductor turn. */
@@ -80,8 +79,8 @@ Loop:
 2. Scope wave: dispatch \`ap-scope-coordinator\` → \`ap-scoper\` authors the roadmap; then \`ap-reviewer\` + \`ap-fresh-verifier\` concurrently. Bounded missions use the 3-agent/2-round topology. Freeze the roadmap on joint approval; on rejection repair only named items.
 3. Lane waves: dispatch per dependency/launch group — through \`ap-manager\` for a multi-lane slice, else \`ap-feature-coordinator\` → \`ap-implementer\` directly for a single bounded lane. Dispatch every ready lane before collecting any.
 4. Lane verification: \`ap-reviewer\` + \`ap-fresh-verifier\` concurrently; one \`ap-implementer\` repair round per lane on a concrete failing repro, then re-verify once.
-5. Convergence: \`ap-sweep-coordinator\` → \`ap-sweeper\` + \`ap-juror\` (→ \`ap-arbiter\` on technical forks) → \`ap-goal-checker\` (final acceptance) → \`ap-janitor\` only when enabled → ledger validation.
-6. Verdict: \`Autoprompt DONE: <n> lanes <status>\` or \`FAILED: <numbered reasons>\`, plus the governance root path.
+5. Convergence: \`ap-sweep-coordinator\` → \`ap-sweeper\` + \`ap-juror\` (→ \`ap-arbiter\` on technical forks) → \`ap-goal-checker\` (final acceptance; record its PASS verdict in \`GATELOG.md\` and check off all delivered \`ROADMAP.md\` items) → \`ap-janitor\` only when enabled → ledger validation.
+6. Verdict: \`Autoprompt DONE: <n> lanes <status>\` or \`FAILED: <numbered reasons>\`, plus the governance root path. The harness enforces a completion gate while this run is active and will auto-resume if you yield with open roadmap items or without an \`ap-goal-checker\` PASS in \`GATELOG.md\`.
 
 The full orchestration doctrine (start contract, hierarchy, dispatch rules, TDD/build contract, DONE gate) is embedded in this turn via a build-time text import — available in-memory, so it resolves identically in dev and in \`bun --compile\` binaries. Execute from the doctrine below when a lane or verdict runs, and apply its rules verbatim.
 
