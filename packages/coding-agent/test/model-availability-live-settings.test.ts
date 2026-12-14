@@ -1,61 +1,47 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import { type Api, Effort, type Model } from "@oh-my-pi/pi-ai";
-import { type GeneratedProvider, getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { cfgDisabledProviders } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
-
-import { cfgDisabledProviders } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-
-function bundled(provider: GeneratedProvider, id: string): Model<Api> {
-	const model = getBundledModel(provider, id);
-	if (!model) throw new Error(`Expected bundled model ${provider}/${id}`);
-	return model;
-}
+import { useRegistryFixture } from "./helpers/t-model-3";
 
 describe("disabledProviders takes effect live", () => {
-	let tempDir: TempDir;
-	let authStorage: AuthStorage;
+	const fx = useRegistryFixture("pi-model-availability-live-");
 	let session: AgentSession | undefined;
-
-	beforeEach(async () => {
-		tempDir = TempDir.createSync("@pi-model-availability-live-");
-		authStorage = await AuthStorage.create(path.join(tempDir.path(), "auth.db"));
-		authStorage.keys.setRuntime("anthropic", "test-key");
-		authStorage.keys.setRuntime("openai", "test-key");
-	});
-
 	afterEach(async () => {
 		await session?.dispose();
 		session = undefined;
-		authStorage.close();
-		tempDir.removeSync();
 		vi.restoreAllMocks();
 	});
 
-	const startSession = (settings: Settings, modelRegistry: ModelRegistry, scopedModels: Model<Api>[]) => {
+	function startSession(disabledProviders: string[], scopedModels: Model<Api>[]) {
+		const settings = Settings.isolated();
+		cfgDisabledProviders.set(settings, disabledProviders);
+		fx.auth.keys.setRuntime("anthropic", "test-key");
+		fx.auth.keys.setRuntime("openai", "test-key");
+		const modelRegistry = new ModelRegistry(fx.auth, fx.dir.join("models.yml"), { settings });
+		const agent = new Agent({
+			initialState: {
+				model: scopedModels[0],
+				systemPrompt: ["Test"],
+				tools: [],
+				messages: [],
+				thinkingLevel: Effort.Medium,
+			},
+		});
 		session = new AgentSession({
-			agent: new Agent({
-				initialState: {
-					model: scopedModels[0],
-					systemPrompt: ["Test"],
-					tools: [],
-					messages: [],
-					thinkingLevel: Effort.Medium,
-				},
-			}),
+			agent,
 			sessionManager: SessionManager.inMemory(),
 			settings,
 			modelRegistry,
 			scopedModels: scopedModels.map(model => ({ model })),
 		});
-		return session;
-	};
+		return { session, settings, modelRegistry };
+	}
 
 	// Fork-restricted: this file asserts multi-provider availability. The
 	// single-provider fork scopes `getAvailable()` to `storoslop` and removed
@@ -73,9 +59,8 @@ describe("disabledProviders takes effect live", () => {
 		cfgDisabledProviders.set(settings, ["openai"]);
 
 		expect(live.scopedModels.map(entry => entry.model.id)).toEqual([sonnet.id, opus.id]);
-		expect(live.getAvailableModels().some(model => model.provider === "openai")).toBe(false);
-		const cycled = await live.cycleModel();
-		expect(cycled?.model.id).toBe(opus.id);
+		expect(hasOpenAI()).toBe(false);
+		expect((await live.cycleModel())?.model.id).toBe(opus.id);
 		expect((await live.cycleModel())?.model.id).toBe(sonnet.id);
 	});
 

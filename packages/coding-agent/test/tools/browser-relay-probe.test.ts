@@ -12,15 +12,6 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/protocol";
 import { type RelayServer, startRelayServer } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/server";
 
-const EXTENSION_HELLO = {
-	t: "hello",
-	userAgent: "test",
-	browserVersion: "Chrome/151.0.0.0",
-	tabs: [],
-	attachedTabIds: [],
-	discardedTabsProtocol: 1,
-} as const;
-
 const LEGACY_EXTENSION_HELLO = {
 	t: "hello",
 	userAgent: "test",
@@ -28,6 +19,20 @@ const LEGACY_EXTENSION_HELLO = {
 	tabs: [],
 	attachedTabIds: [],
 } as const;
+const EXTENSION_HELLO = { ...LEGACY_EXTENSION_HELLO, discardedTabsProtocol: 1 };
+const protocol = String(DISCARDED_TABS_PROTOCOL_VERSION);
+const compatible = {
+	ompRelayVersion: "18.5.1",
+	ompRelayDiscardedTabsProtocol: protocol,
+	ompExtensionDiscardedTabsProtocol: protocol,
+};
+const relayURL = (port: number) => `http://127.0.0.1:${port}`;
+
+function dial(port: number, hello: object) {
+	const socket = new WebSocket(`ws://127.0.0.1:${port}/ext`);
+	socket.addEventListener("open", () => socket.send(JSON.stringify(hello)), { once: true });
+	return socket;
+}
 
 describe("waitForRelayExtension", () => {
 	let relay: RelayServer | undefined;
@@ -46,18 +51,17 @@ describe("waitForRelayExtension", () => {
 	it("gives up at once when nothing is listening, as when Chrome is not running", async () => {
 		const port = await findFreeCdpPort();
 		const started = performance.now();
-		expect(await waitForRelayExtension(`http://127.0.0.1:${port}`)).toBe("unreachable");
+		expect(await waitForRelayExtension(relayURL(port))).toBe("unreachable");
 		expect(performance.now() - started).toBeLessThan(2_000);
 	});
 
 	it("after a restart, waits for the next relay to come up and say hello", async () => {
 		const port = await findFreeCdpPort();
-		const wait = waitForRelayExtension(`http://127.0.0.1:${port}`, undefined, { restarted: true });
+		const wait = waitForRelayExtension(relayURL(port), undefined, { restarted: true });
 		// Real time on purpose: the wait polls real sockets, and must find nothing listening at least once.
 		await Bun.sleep(300);
 		relay = startRelayServer({ port });
-		extension = new WebSocket(`ws://127.0.0.1:${port}/ext`);
-		extension.addEventListener("open", () => extension?.send(JSON.stringify(EXTENSION_HELLO)), { once: true });
+		extension = dial(port, EXTENSION_HELLO);
 		expect(await wait).toBe("ready");
 	});
 
@@ -92,7 +96,7 @@ describe("waitForRelayExtension", () => {
 		expect(await waitForRelayExtension(`http://127.0.0.1:${fake.port}`)).toBe("outdated-relay");
 	});
 
-	it("accepts a compatible relay from another OMP version", async () => {
+	it("accepts a compatible relay from another storoslop version", async () => {
 		fake = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
@@ -127,41 +131,53 @@ describe("waitForRelayExtension", () => {
 			});
 			expect(await waitForRelayExtension(`http://127.0.0.1:${fake.port}`)).toBe(outcome);
 		},
-	);
+		{ label: "compatible without client metadata", body: compatible, outcome: "ready" },
+		{ label: "idle older version", body: { ...compatible, ompRelayCdpClients: 0 }, outcome: "idle-older-relay" },
+		{ label: "busy older version", body: { ...compatible, ompRelayCdpClients: 1 }, outcome: "ready" },
+		{
+			label: "newer version",
+			body: { ...compatible, ompRelayVersion: "999.0.0", ompRelayCdpClients: 0 },
+			outcome: "ready",
+		},
+		{
+			label: "current version",
+			body: { ...compatible, ompRelayVersion: VERSION, ompRelayCdpClients: 0 },
+			outcome: "ready",
+		},
+	])("reports $label as $outcome", async ({ body, outcome }) => {
+		fake = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(body) });
+		expect(await waitForRelayExtension(fake.url.origin)).toBe(outcome);
+	});
 
 	it("rejects an extension without discarded-tab snapshots, even when it has no tabs", async () => {
 		const port = await findFreeCdpPort();
 		relay = startRelayServer({ port });
-		extension = new WebSocket(`ws://127.0.0.1:${port}/ext`);
-		extension.addEventListener("open", () => extension?.send(JSON.stringify(LEGACY_EXTENSION_HELLO)), { once: true });
-		expect(await waitForRelayExtension(`http://127.0.0.1:${port}`)).toBe("outdated-extension");
+		extension = dial(port, LEGACY_EXTENSION_HELLO);
+		expect(await waitForRelayExtension(relayURL(port))).toBe("outdated-extension");
 	});
 
 	it("keeps polling a young relay and reports ready once the extension handshakes", async () => {
 		const port = await findFreeCdpPort();
 		relay = startRelayServer({ port });
-		const wait = waitForRelayExtension(`http://127.0.0.1:${port}`);
+		const wait = waitForRelayExtension(relayURL(port));
 		// The relay is serving 503 (young, no extension yet) before the extension dials in.
-		expect((await fetch(`http://127.0.0.1:${port}/json/version`)).status).toBe(503);
-		extension = new WebSocket(`ws://127.0.0.1:${port}/ext`);
-		extension.addEventListener("open", () => extension?.send(JSON.stringify(EXTENSION_HELLO)), { once: true });
+		expect((await fetch(`${relayURL(port)}/json/version`)).status).toBe(503);
+		extension = dial(port, EXTENSION_HELLO);
 		expect(await wait).toBe("ready");
 	});
 
 	it("waits through a relay's brief 503 while its browser links again", async () => {
 		const port = await findFreeCdpPort();
 		relay = startRelayServer({ port });
-		const first = new WebSocket(`ws://127.0.0.1:${port}/ext`);
-		first.addEventListener("open", () => first.send(JSON.stringify(EXTENSION_HELLO)), { once: true });
-		expect(await waitForRelayExtension(`http://127.0.0.1:${port}`)).toBe("ready");
+		const first = dial(port, EXTENSION_HELLO);
+		expect(await waitForRelayExtension(relayURL(port))).toBe("ready");
 		const closed = Promise.withResolvers<void>();
 		first.addEventListener("close", () => closed.resolve(), { once: true });
 		first.close();
 		await closed.promise;
-		const wait = waitForRelayExtension(`http://127.0.0.1:${port}`);
-		expect((await fetch(`http://127.0.0.1:${port}/json/version`)).status).toBe(503);
-		extension = new WebSocket(`ws://127.0.0.1:${port}/ext`);
-		extension.addEventListener("open", () => extension?.send(JSON.stringify(EXTENSION_HELLO)), { once: true });
+		const wait = waitForRelayExtension(relayURL(port));
+		expect((await fetch(`${relayURL(port)}/json/version`)).status).toBe(503);
+		extension = dial(port, EXTENSION_HELLO);
 		expect(await wait).toBe("ready");
 	});
 });
@@ -205,13 +221,13 @@ describe("relayExtensionNotice", () => {
 		return socket;
 	}
 
-	it("says nothing for an extension installed by this omp", async () => {
+	it("says nothing for an extension installed by this storoslop", async () => {
 		const port = await startRelay();
 		await connectExtension(port, { ...EXTENSION_HELLO, ompVersion: VERSION });
 		expect(await relayExtensionNotice(`http://127.0.0.1:${port}`)).toBeNull();
 	});
 
-	it("names the older omp that installed a protocol-compatible extension and how to update it", async () => {
+	it("names the older storoslop that installed a protocol-compatible extension and how to update it", async () => {
 		const port = await startRelay();
 		await connectExtension(port, { ...EXTENSION_HELLO, ompVersion: "0.9.1" });
 		expect(await waitForRelayExtension(`http://127.0.0.1:${port}`)).toBe("ready");
@@ -220,7 +236,7 @@ describe("relayExtensionNotice", () => {
 		expect(notice).toContain(UPDATE_RELAY_EXTENSION);
 	});
 
-	it("flags an extension installed before omp stamped its version", async () => {
+	it("flags an extension installed before storoslop stamped its version", async () => {
 		const port = await startRelay();
 		await connectExtension(port, EXTENSION_HELLO);
 		const notice = await relayExtensionNotice(`http://127.0.0.1:${port}`);
@@ -276,7 +292,7 @@ describe("relayExtensionNotice", () => {
 		old.addEventListener("close", () => closed.resolve(), { once: true });
 		old.close();
 		await closed.promise;
-		expect(await relayExtensionNotice(`http://127.0.0.1:${port}`)).toBeNull();
+		expect(await relayExtensionNotice(relayURL(port))).toBeNull();
 	});
 
 	it("keeps naming a connected stale browser after the current one's service worker reconnects", async () => {
@@ -299,20 +315,20 @@ describe("relayExtensionNotice", () => {
 					ompExtensionDiscardedTabsProtocol: String(DISCARDED_TABS_PROTOCOL_VERSION),
 				}),
 		});
-		expect(await relayExtensionNotice(`http://127.0.0.1:${fake.port}`)).toBeNull();
+		expect(await relayExtensionNotice(fake.url.origin)).toBeNull();
 	});
 
 	it("gives up on the read when the open's deadline passes instead of waiting out its own timeout", async () => {
 		const neverAnswered = Promise.withResolvers<Response>();
 		fake = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => neverAnswered.promise });
 		const started = performance.now();
-		expect(await relayExtensionNotice(`http://127.0.0.1:${fake.port}`, AbortSignal.timeout(50))).toBeNull();
+		expect(await relayExtensionNotice(fake.url.origin, AbortSignal.timeout(50))).toBeNull();
 		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 });
 
 describe("isOlderOmpVersion", () => {
-	it("never calls a reported version older than an omp version it cannot rank, so restarts leave that relay alone", () => {
+	it("never calls a reported version older than an storoslop version it cannot rank, so restarts leave that relay alone", () => {
 		expect(isOlderOmpVersion("999.0.0", "18.8.7+build")).toBeFalse();
 		expect(isOlderOmpVersion("999.0.0", "18.8.7-canary-foo")).toBeFalse();
 	});

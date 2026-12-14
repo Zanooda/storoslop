@@ -28,14 +28,16 @@ interface ProbeReport {
 	portsBeforeAlarm?: number;
 	tabMessages?: Array<{ tabId: number; message: Record<string, unknown> }>;
 	injected?: Array<{ tabId: number; files: string[] }>;
+	filenameHeld?: unknown[];
+	filenameSuggested?: unknown[];
 }
 
-function runProbe(env: { downloads?: boolean; findDownload?: boolean; scenario?: string } = {}): ProbeReport {
+function runProbe(env: { downloads?: boolean; downloadEvents?: boolean; scenario?: string } = {}): ProbeReport {
 	const proc = Bun.spawnSync([process.execPath, PROBE], {
 		env: {
 			...Bun.env,
 			PROBE_DOWNLOADS: env.downloads ? "1" : "0",
-			PROBE_FIND_DOWNLOAD: env.findDownload ? "1" : "0",
+			PROBE_DOWNLOAD_EVENTS: env.downloadEvents ? "1" : "0",
 			PROBE_SCENARIO: env.scenario ?? "",
 		},
 	});
@@ -51,25 +53,18 @@ function rpcResults(sent: Frame[]): Frame[] {
 /** The relay statuses the panel heard, in order. */
 function relayStatuses(received: PanelFrame[]): unknown[] {
 	return received.flatMap(frame => {
-		const event = frame.event;
-		return frame.kind === "event" &&
-			typeof event === "object" &&
-			event !== null &&
-			"event" in event &&
-			event.event === "relay" &&
-			"status" in event
-			? [event.status]
-			: [];
+		const event = frame.event as { event?: unknown; status?: unknown } | undefined;
+		return frame.kind === "event" && event?.event === "relay" && "status" in event ? [event.status] : [];
 	});
 }
 
 const EXTENSION_ID = "a".repeat(32);
 
-it("links the native host with its extension id and says hello only once linked", () => {
+it("links the native host with its extension id, says hello only once linked, and advertises its capabilities", () => {
 	const { linkRequests, postedBeforeLinked, sent } = runProbe({ downloads: true });
 	expect(linkRequests).toEqual([{ host: "sh.omp.browser", first: { t: "link", extensionId: EXTENSION_ID } }]);
 	expect(postedBeforeLinked).toEqual([{ t: "link", extensionId: EXTENSION_ID }]);
-	expect(sent[0]?.t).toBe("hello");
+	expect(sent[0]).toMatchObject({ t: "hello", downloadsProtocol: 2, overlayProtocol: 1, panelProtocol: 1 });
 });
 
 it("survives a browser that never exposed chrome.downloads: still links the relay and forwards tab and debugger events", () => {
@@ -77,28 +72,39 @@ it("survives a browser that never exposed chrome.downloads: still links the rela
 	// The degraded hello omits the downloads capability, so the relay tells the agent to reinstall
 	// instead of failing lookups with a generic not-found.
 	const hello = sent.find(frame => frame.t === "hello");
-	expect(hello).toBeDefined();
-	expect("downloadsProtocol" in hello!).toBe(false);
+	expect(hello && "downloadsProtocol" in hello).toBe(false);
 	// The tab and debugger listeners register after the downloads block that used to throw.
 	expect(sent.find(frame => frame.t === "tabCreated")).toMatchObject({ tab: { tabId: 5 } });
 	expect(sent.find(frame => frame.t === "cdpEvent")).toMatchObject({ tabId: 5, method: "Page.loadEventFired" });
 });
 
-it("advertises the downloads, overlay and panel capabilities", () => {
-	const { sent } = runProbe({ downloads: true });
-	expect(sent.find(frame => frame.t === "hello")).toMatchObject({
-		downloadsProtocol: 1,
-		overlayProtocol: 1,
-		panelProtocol: 1,
-	});
-});
-
-it("answers a findDownload RPC without touching the missing downloads API", () => {
-	const { sent, searchCalls } = runProbe({ findDownload: true });
-	// The search-call assertion is the guard's own: the null result alone also holds without it, since
-	// nothing can pair a download id while the API (and its onCreated listener) is absent.
-	expect(searchCalls).toEqual([]);
-	expect(rpcResults(sent)).toEqual([{ t: "rpcResult", id: 1, ok: true, result: null }]);
+it("forwards a driven tab's download with the tab that reported it, and never holds Chrome's filename choice unasked", () => {
+	const { sent, filenameHeld, filenameSuggested } = runProbe({ downloads: true, downloadEvents: true });
+	// No contentSettings API in this browser: the setting is unknown, and nothing throws.
+	expect(rpcResults(sent)).toEqual([
+		{ t: "rpcResult", id: 1, ok: true, result: { origin: "https://example.com", setting: null, changed: false } },
+	]);
+	const downloads = sent.filter(frame => frame.t === "download");
+	expect(downloads).toEqual([
+		{
+			t: "download",
+			tabId: 5,
+			download: expect.objectContaining({ id: 7, state: "in_progress", mime: "application/pdf" }),
+		},
+		{
+			t: "download",
+			download: expect.objectContaining({
+				id: 7,
+				state: "complete",
+				filename: "/tmp/report.pdf",
+				suggestedFilename: "report.pdf",
+				fileSize: 4,
+			}),
+		},
+	]);
+	// The listener returned nothing (JSON shows it as null): Chrome names the file itself at once.
+	expect(filenameHeld).toEqual([null]);
+	expect(filenameSuggested).toEqual([]);
 });
 
 // Fork: fails on upstream c61a4881a5 (verified against a pristine upstream checkout).
@@ -117,7 +123,7 @@ it.skip("forwards panel calls to the relay, answers them by id, and fails them w
 		kind: "response",
 		id: 2,
 		ok: false,
-		error: "omp relay went away",
+		error: "storoslop relay went away",
 	});
 	// Each request is answered once; the stray callResult answered nothing.
 	expect(responses.map(frame => frame.id).sort()).toEqual([1, 2, 3]);
@@ -214,6 +220,44 @@ it.skipIf((Bun.env.OMP_TEST_CONCURRENCY ?? "1") !== "1")(
 	},
 );
 
+it("drops an RPC's answer once the link epoch it came in on ended", () => {
+	const { sent } = runProbe({ scenario: "epoch" });
+	expect(sent.filter(frame => frame.t === "hello")).toHaveLength(2);
+	expect(rpcResults(sent)).toEqual([{ t: "rpcResult", id: 2, ok: true, result: {} }]);
+});
+
+it("reassembles relay lines the host split into chunks", () => {
+	const { sent } = runProbe({ scenario: "chunk" });
+	expect(rpcResults(sent).sort((a, b) => Number(a.id) - Number(b.id))).toEqual([
+		{ t: "rpcResult", id: 1, ok: true, result: {} },
+		{ t: "rpcResult", id: 2, ok: true, result: {} },
+	]);
+});
+
+it("reconnects a lost native port with backoff, reset by a link, and at once on the keepalive alarm", () => {
+	const { reconnectDelays, portsBeforeAlarm, linkRequests, panelReceived } = runProbe({ scenario: "reconnect" });
+	expect(reconnectDelays).toEqual([1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 1_000]);
+	expect(portsBeforeAlarm).toBe(7);
+	expect(linkRequests).toHaveLength(8);
+	for (const request of linkRequests) expect(request.first).toEqual({ t: "link", extensionId: EXTENSION_ID });
+	// Only exits that ended a link reach the panel; reasonless failed reconnects change nothing it shows.
+	const linked = { connected: true, extensionVersion: undefined };
+	const unlinked = { connected: false, extensionVersion: undefined };
+	expect(relayStatuses(panelReceived!)).toEqual([linked, unlinked, linked, unlinked]);
+});
+
+it("tells the panel why the browser refused the native host though no link ever opened, until a host links", () => {
+	const { panelReceived } = runProbe({ scenario: "refused" });
+	const refused = "Access to the native messaging host was disabled by the system administrator.";
+	expect(relayStatuses(panelReceived!)).toEqual([
+		{ connected: true },
+		{ connected: false },
+		// The repeated refusal is not news.
+		{ connected: false, hostError: refused },
+		{ connected: true },
+	]);
+});
+
 it("injects the overlay for a relay mount, draws input only where mounted, and hides nothing where none runs", () => {
 	const { sent, tabMessages, injected } = runProbe({ scenario: "overlay" });
 	expect(injected).toEqual([{ tabId: 5, files: ["overlay.js"] }]);
@@ -222,11 +266,11 @@ it("injects the overlay for a relay mount, draws input only where mounted, and h
 		{ t: "rpcResult", id: 2, ok: true, result: {} },
 	]);
 	expect(tabMessages!.filter(sent => sent.tabId === 5).map(sent => sent.message)).toEqual([
-		{ omp: "overlay", op: "mount" },
-		{ omp: "overlay", op: "mount" },
-		{ omp: "overlay", op: "input", input: { kind: "move", x: 10, y: 20 } },
+		{ storoslop: "overlay", op: "mount" },
+		{ storoslop: "overlay", op: "mount" },
+		{ storoslop: "overlay", op: "input", input: { kind: "move", x: 10, y: 20 } },
 	]);
 	expect(tabMessages!.filter(sent => sent.tabId === 6).map(sent => sent.message)).toEqual([
-		{ omp: "overlay", op: "hide" },
+		{ storoslop: "overlay", op: "hide" },
 	]);
 });

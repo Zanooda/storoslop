@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn, vi } from "bun:test";
 import * as os from "node:os";
-import { DEFAULT_SPINNER_INTERVAL_MS } from "@oh-my-pi/pi-tui/spinner-clock";
+import { DEFAULT_SPINNER_INTERVAL_MS } from "@oh-my-pi/pi-coding-agent/config/spinner-interval";
 import {
 	buildTerminalTitleWithState,
 	disposeTerminalTitleState,
-	setTerminalTitle,
 	initTerminalTitleState,
 	popTerminalTitle,
+	setExtensionTerminalTitle,
 	setSessionTerminalTitle,
 	setTerminalSessionSource,
+	setTerminalTitlePrefix,
 	setTerminalTitleSpinnerInterval,
 	setTerminalTitleSpinnerStyle,
 	setTerminalTitleState,
+	type TerminalTitleSpinnerStyle,
+	type TerminalTitleState,
 } from "@oh-my-pi/pi-coding-agent/utils/title-generator";
 import { setTerminalHeadless } from "@oh-my-pi/pi-utils";
 import { mockWindowsConsoleTitle, type WindowsConsoleTitleMock } from "./terminal-title-test-utils";
@@ -40,8 +43,7 @@ describe("buildTerminalTitleWithState", () => {
 		// The frame index is taken modulo the frame count, so it never throws or
 		// produces an "undefined" separator for a large counter.
 		const wrapped = buildTerminalTitleWithState(LABEL, "working", 9999, true, "linux", "braille", {});
-		expect(wrapped.startsWith(`${BRAND} `)).toBe(true);
-		expect(wrapped.endsWith(` ${LABEL}`)).toBe(true);
+		expect(wrapped).toMatch(new RegExp(`^${BRAND} \\S ${LABEL}$`));
 		expect(wrapped).not.toContain("undefined");
 	});
 
@@ -129,49 +131,59 @@ function resetObserved(writes: string[], windowsTitleMock: WindowsConsoleTitleMo
 
 describe("disposeTerminalTitleState", () => {
 	let writes: string[] = [];
-	let stdoutSpy: { mockRestore(): void } | undefined;
 	let prevHeadless = false;
 	let ttyDescriptor: PropertyDescriptor | undefined;
-	let windowsTitleMock: WindowsConsoleTitleMock | undefined;
-	// Under WSL the working title is a static `:` by design; hide the host's WSL markers so the spinner ticks.
-	const wslEnvKeys = ["WSL_DISTRO_NAME", "WSL_INTEROP"] as const;
+	let windowsTitleMock: WindowsConsoleTitleMock;
+	// WSL and VS Code keep the working title static; hide the host's markers so the spinner ticks.
+	const wslEnvKeys = ["WSL_DISTRO_NAME", "WSL_INTEROP", "TERM_PROGRAM", "VSCODE_PID"] as const;
 	let savedWslEnv: Record<string, string | undefined> = {};
+
+	/** Titles observed through either sink (OSC writes plus the native title mock). */
+	const titles = () => [
+		...writes.map(payload => /\x1b\]0;([\s\S]*?)\x07/.exec(payload)?.[1]).filter((t): t is string => t !== undefined),
+		...windowsTitleMock.titles,
+	];
+	const reset = () => {
+		writes.length = 0;
+		windowsTitleMock.titles.length = 0;
+	};
+	/** Titles emitted while the clock advances by `ms`. */
+	const ticked = (ms: number) => {
+		reset();
+		vi.advanceTimersByTime(ms);
+		return titles();
+	};
 
 	beforeEach(() => {
 		vi.useFakeTimers();
 		savedWslEnv = Object.fromEntries(wslEnvKeys.map(key => [key, Bun.env[key]]));
 		for (const key of wslEnvKeys) delete Bun.env[key];
-
 		prevHeadless = setTerminalHeadless(false);
 		ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 		Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
-
 		windowsTitleMock = mockWindowsConsoleTitle();
 		windowsTitleMock.succeeds = true;
 		writes = [];
-		stdoutSpy = spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+		spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
 			writes.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk as Uint8Array));
 			return true;
 		});
-
-		// Drive the module-global to a known state from the public API so the
-		// tests are order-independent: the UI owns the terminal (the previous
-		// test's teardown latched it off), a fresh session base, run state idle.
+		// A known state from the public API: the UI owns the terminal (the previous teardown
+		// latched it off), a fresh session base, run state idle.
 		initTerminalTitleState();
 		setTerminalTitleSpinnerStyle("braille");
 		setTerminalTitleSpinnerInterval(DEFAULT_SPINNER_INTERVAL_MS);
+		setTerminalTitlePrefix("");
 		setSessionTerminalTitle("my-project");
 		setTerminalTitleState("idle");
-		resetObserved(writes, windowsTitleMock);
+		reset();
 	});
 
 	afterEach(() => {
 		// A started interval must never leak between tests.
 		disposeTerminalTitleState();
-		stdoutSpy?.mockRestore();
-		windowsTitleMock?.restore();
-		windowsTitleMock = undefined;
-		stdoutSpy = undefined;
+		spyOn(process.stdout, "write").mockRestore();
+		windowsTitleMock.restore();
 		if (ttyDescriptor) Object.defineProperty(process.stdout, "isTTY", ttyDescriptor);
 		else Reflect.deleteProperty(process.stdout, "isTTY");
 		setTerminalHeadless(prevHeadless);
@@ -184,28 +196,11 @@ describe("disposeTerminalTitleState", () => {
 	});
 
 	it("stops the spinner so no further OSC-title write fires on a tick after dispose", () => {
-		// CONTRACT (the fix): entering `working` arms the spinner interval; once
-		// `disposeTerminalTitleState()` runs, advancing the clock across many tick
-		// periods must produce ZERO additional OSC-title writes. A pending tick
-		// re-emitting the title after teardown is exactly the shell-tab leak.
 		setTerminalTitleState("working");
-
-		// Control: BEFORE dispose the interval is live — advancing the clock across
-		// several tick periods DOES emit further OSC-title writes (proves the
-		// timer was actually running, so the post-dispose silence is meaningful and
-		// not a headless/TTY misconfiguration masking all writes).
-		resetObserved(writes, windowsTitleMock);
-		vi.advanceTimersByTime(400);
-		const ticksWhileLive = observedTitles(writes, windowsTitleMock).length;
-		expect(ticksWhileLive).toBeGreaterThan(0);
-
-		// The fix under test.
+		// Control: the live interval does write, so the silence after dispose is meaningful.
+		expect(ticked(400).length).toBeGreaterThan(0);
 		disposeTerminalTitleState();
-
-		// After dispose: advance far past many tick periods. No tick may fire.
-		resetObserved(writes, windowsTitleMock);
-		vi.advanceTimersByTime(4000);
-		expect(observedTitles(writes, windowsTitleMock)).toEqual([]);
+		expect(ticked(4000)).toEqual([]);
 	});
 
 	it("latches: a direct setTerminalTitle after dispose cannot write the shell's tab", () => {
@@ -246,50 +241,39 @@ describe("disposeTerminalTitleState", () => {
 
 		resetObserved(writes, windowsTitleMock);
 		setTerminalTitleState("working");
-
-		// Assert on the TIMER, not only the writes: the `emitTerminalTitle` latch
-		// already silences anything a re-armed interval would emit, so a write-only
-		// assertion cannot tell "never re-armed" from "re-armed and ticking
-		// silently forever" — the latter leaks an interval past shutdown that no
-		// later dispose reaches.
-		expect(vi.getTimerCount()).toBe(0);
-
-		vi.advanceTimersByTime(4000);
-		expect(observedTitles(writes, windowsTitleMock)).toEqual([]);
+		for (const release of [() => setExtensionTerminalTitle(""), () => setSessionTerminalTitle("next")]) {
+			setExtensionTerminalTitle("owned");
+			setTerminalTitleState("working");
+			expect(vi.getTimerCount()).toBe(0);
+			release();
+			expect(ticked(DEFAULT_SPINNER_INTERVAL_MS)).toHaveLength(1);
+		}
 	});
 
-	it("keeps a routine session title update from releasing the latch", () => {
-		// CONTRACT (the leak): `setSessionTerminalTitle` is reached by ordinary
-		// session updates — rename, cwd change, collab host frame, and an
-		// extension `newSession()` resuming past its `await`. That last one can
-		// land AFTER `shutdown()` disposed and `popTerminalTitle()` handed the tab
-		// back, and `stop()` cannot cancel it. If a routine update released the
-		// latch, this write — and a re-armed spinner behind it — would land in the
-		// parent shell's tab. Only terminal ownership (`initTerminalTitleState`)
-		// releases it.
+	it.each([
+		// `shutdown()` disposes before `stop()` unsubscribes the session, so a live
+		// `#handleAgentStart` can still set `working`; dispose is teardown, not a pause.
+		{ label: "a run-state change", change: () => setTerminalTitleState("working") },
+		// Routine session updates (rename, cwd change, an extension `newSession()` resuming past its
+		// `await`) can land after shutdown; only `initTerminalTitleState` releases the latch.
+		{ label: "a routine session title update", change: () => setSessionTerminalTitle("late-async-session") },
+	])("latches: $label after dispose writes nothing and re-arms no spinner", ({ change }) => {
 		setTerminalTitleState("working");
 		disposeTerminalTitleState();
-
-		resetObserved(writes, windowsTitleMock);
-		setSessionTerminalTitle("late-async-session");
-
-		expect(observedTitles(writes, windowsTitleMock)).toEqual([]);
-		// And nothing re-armed behind the silence: a live interval past shutdown
-		// is a leak no later dispose reaches.
+		reset();
+		change();
+		expect(titles()).toEqual([]);
+		// Assert on the timer too: the write latch would hide an interval re-armed past shutdown.
 		expect(vi.getTimerCount()).toBe(0);
+		expect(ticked(4000)).toEqual([]);
 	});
 
 	it("re-emits on ownership release even when the new session's title is unchanged", () => {
-		// CONTRACT: `popTerminalTitle()` hands the terminal back to the shell, so
-		// after dispose the runtime does NOT know what is on screen. Deduping the
-		// first post-release write against a pre-dispose `lastEmitted` would leave
-		// the shell's own title in place while the runtime believes it owns the
-		// tab. Same label in and out is the case that catches it.
+		// After `popTerminalTitle()` the runtime does not know what is on screen, so the first
+		// post-release write must not be deduped against a pre-dispose title.
 		setSessionTerminalTitle("same-session");
-		setTerminalTitleState("idle");
 		disposeTerminalTitleState();
-
-		resetObserved(writes, windowsTitleMock);
+		reset();
 		initTerminalTitleState();
 		setSessionTerminalTitle("same-session");
 
@@ -341,60 +325,65 @@ describe("disposeTerminalTitleState", () => {
 	});
 
 	it("releases the latch and re-arms a live spinner when the terminal is claimed again", () => {
-		// CONTRACT: the latch is teardown-scoped, not permanent. Claiming the
-		// terminal again owns the title, so it must resume — including a LIVE
-		// spinner if the run state is still `working`. Releasing the flag alone
-		// would leave a stopped timer behind a `working` state: a frozen frame.
+		// Releasing the flag alone would leave a stopped timer behind `working`: a frozen frame.
 		setTerminalTitleState("working");
 		disposeTerminalTitleState();
-
-		resetObserved(writes, windowsTitleMock);
+		reset();
 		initTerminalTitleState();
 		setSessionTerminalTitle("next-session");
+		expect(titles().some(title => title.includes("next-session"))).toBe(true);
+		expect(ticked(400).length).toBeGreaterThan(0);
+	});
 
-		// The new session's title emitted...
-		expect(observedTitles(writes, windowsTitleMock).some(title => title.includes("next-session"))).toBe(true);
+	it.each([
+		{ style: "line", pattern: /^π [-\\|/] my-project$/ },
+		{ style: "pulse", pattern: /^π [○◔◑◕●] my-project$/ },
+	])("emits the $style glyph set on live spinner ticks", ({ style, pattern }) => {
+		setTerminalTitleSpinnerStyle(style);
+		setTerminalTitleState("working");
+		const emitted = ticked(400);
+		expect(emitted.length).toBeGreaterThan(0);
+		for (const title of emitted) expect(title).toMatch(pattern);
+	});
 
-		// ...and the spinner is genuinely ticking again, not frozen on one frame.
-		resetObserved(writes, windowsTitleMock);
-		vi.advanceTimersByTime(400);
-		expect(observedTitles(writes, windowsTitleMock).length).toBeGreaterThan(0);
+	it("falls back to the centered default for an unknown style", () => {
+		setTerminalTitleSpinnerStyle("line");
+		setTerminalTitleSpinnerStyle("nope");
+		setTerminalTitleState("working");
+		expect(ticked(DEFAULT_SPINNER_INTERVAL_MS * 2).some(title => title.includes("⠸") || title.includes("⢰"))).toBe(
+			true,
+		);
 	});
 
 	it("ticks at the configured interval, re-arming a live spinner on change", () => {
 		setTerminalTitleState("working");
 		setTerminalTitleSpinnerInterval(1000);
-		resetObserved(writes, windowsTitleMock);
-
-		// Nothing before the new period elapses, even though the default period has passed several times.
+		reset();
+		// Nothing before the new period elapses, though the default period passed several times.
 		vi.advanceTimersByTime(999);
-		expect(observedTitles(writes, windowsTitleMock)).toEqual([]);
+		expect(titles()).toEqual([]);
 		vi.advanceTimersByTime(1);
-		expect(observedTitles(writes, windowsTitleMock)).toHaveLength(1);
+		expect(titles()).toHaveLength(1);
 		vi.advanceTimersByTime(1000);
-		expect(observedTitles(writes, windowsTitleMock)).toHaveLength(2);
+		expect(titles()).toHaveLength(2);
 	});
 
 	it("pins a static ':' working separator and schedules no timer at interval 0", () => {
 		setTerminalTitleSpinnerInterval(0);
-		resetObserved(writes, windowsTitleMock);
+		reset();
 		setTerminalTitleState("working");
 
 		expect(observedTitles(writes, windowsTitleMock)).toEqual(["S : my-project"]);
 		expect(vi.getTimerCount()).toBe(0);
-		resetObserved(writes, windowsTitleMock);
-		vi.advanceTimersByTime(DEFAULT_SPINNER_INTERVAL_MS * 10);
-		expect(observedTitles(writes, windowsTitleMock)).toEqual([]);
-
+		expect(ticked(DEFAULT_SPINNER_INTERVAL_MS * 10)).toEqual([]);
 		// Other states are unaffected by the static spinner.
 		setTerminalTitleState("idle");
 		expect(observedTitles(writes, windowsTitleMock)).toEqual(["S > my-project"]);
 	});
 
 	it("clears the title before popping the saved one on shutdown", () => {
-		// CONTRACT: a terminal without a title stack ignores the pop, so the clear
-		// is all that takes omp's title off the tab. A terminal with a stack must
-		// see the pop last, or the clear would wipe the title it restored.
+		// Without a title stack the pop is ignored, so the clear takes storoslop's title off; with one,
+		// the pop must come last or the clear would wipe the restored title.
 		disposeTerminalTitleState();
 		popTerminalTitle();
 		expect(writes).toEqual(["\x1b]0;\x07\x1b[23;2t"]);
@@ -402,32 +391,28 @@ describe("disposeTerminalTitleState", () => {
 
 	it("restores the initial Windows console title on teardown and does not overwrite it on pop", () => {
 		const originalPlatform = process.platform;
-		const native = windowsTitleMock;
-		if (!native) throw new Error("Windows console title mock not initialized");
 		try {
 			Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-			native.current = "original-shell-title";
-
+			windowsTitleMock.current = "original-shell-title";
 			initTerminalTitleState();
 			setSessionTerminalTitle("running-session");
 			expect(native.titles).toContain("S > running-session");
 
-			resetObserved(writes, native);
+			reset();
 			// The `InteractiveMode.shutdown()` order: dispose, then pop.
 			disposeTerminalTitleState();
-			expect(native.titles.at(-1)).toBe("original-shell-title");
-
+			expect(windowsTitleMock.titles.at(-1)).toBe("original-shell-title");
 			// ConPTY applies OSC 0 as a console-title set: the clear would blank the restore.
 			popTerminalTitle();
 			expect(writes).toEqual([]);
-			expect(native.titles.at(-1)).toBe("original-shell-title");
+			expect(windowsTitleMock.titles.at(-1)).toBe("original-shell-title");
 		} finally {
 			Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
 		}
 	});
 });
 
-// Tern names omp's directory in its composer bar from the OSC 7 omp writes, as
+// Tern names storoslop's directory in its composer bar from the OSC 7 storoslop writes, as
 // it does for a shell's prompt; other terminals must not hear it.
 describe("reporting the session to Tern", () => {
 	const OSC7 = /\x1b\]7;([^\x07]*)\x07/g;

@@ -78,11 +78,11 @@ export default function myExtension(pi: ExtensionAPI) {
 storoslop loads extension modules from these sources:
 
 1. Native `.storoslop` locations discovered through the capability system:
-   - project/ancestor `.storoslop/extensions/` directories within the discovery boundary
+   - `<cwd>/.storoslop/extensions/` (the launch directory only; ancestor `.storoslop/extensions/` directories are not scanned, so launch from that directory or pass a parent module explicitly with `--extension`)
    - `~/.storoslop/agent/extensions/`
    - legacy extension paths listed in `.storoslop/settings.json#extensions` or `~/.storoslop/agent/settings.json#extensions`
 2. Discovered JavaScript/TypeScript hook factories (`hooks/pre/` and `hooks/post/`), bound through the extension runner.
-3. Enabled installed plugins under `~/.storoslop/plugins/node_modules` or a project plugin root — including npm, marketplace, and `storoslop plugin link` installs — via their `omp.extensions`/`pi.extensions` manifests.
+3. Enabled installed plugins under `~/.storoslop/plugins/node_modules` or a project plugin root — including npm, marketplace, and `storoslop plugin link` installs — via their `storoslop.extensions`/`pi.extensions` manifests.
 4. Explicit configured paths passed by the CLI (`storoslop --extension ./my-ext.ts`, also `-e`; `--hook` is treated as an alias) and by the `extensions:` setting in config.
 
 The runtime de-duplicates by resolved absolute path — first seen wins.
@@ -93,7 +93,7 @@ The user directory is the active profile's agent directory: the default is `~/.s
 
 When a path points to a directory, storoslop resolves the entry point in this order:
 
-1. `package.json` with `omp.extensions` (or legacy `pi.extensions`) field
+1. `package.json` with `storoslop.extensions` (or legacy `pi.extensions`) field
 2. `index.ts`
 3. `index.js`
 
@@ -236,7 +236,7 @@ pi.on("agent_end", (event, ctx) => {
 		for (const part of message.content) if (part.type === "toolCall") ids.push(part.id);
 	}
 	for (const id of ids) finished.add(id);
-	ctx.ui.refreshTranscript(ids); // omp asks on its own only when a block's data changes
+	ctx.ui.refreshTranscript(ids); // storoslop asks on its own only when a block's data changes
 });
 pi.registerTranscriptPresenter(block => {
 	if (block.type !== "toolCall") return undefined;
@@ -244,9 +244,9 @@ pi.registerTranscriptPresenter(block => {
 });
 ```
 
-- omp asks again when a block's data changes and whenever it rebuilds the transcript; call `ctx.ui.refreshTranscript(ids)` after your own state changes. Answer from the block and state keyed by its `id`, never per-run state. Presenters run while the transcript draws: keep them cheap.
+- storoslop asks again when a block's data changes and whenever it rebuilds the transcript; call `ctx.ui.refreshTranscript(ids)` after your own state changes. Answer from the block and state keyed by its `id`, never per-run state. Presenters run while the transcript draws: keep them cheap.
 - Focused subagents, collab guests and transcript overlays (link browser, rewind, `/copy`) draw stock cards.
-- Expanded blocks (`Ctrl+O`, Tern's toggle) always draw in full; display only, the session and model context are untouched. `block.args` and `block.result` are omp's live objects: read them, never mutate them.
+- Expanded blocks (`Ctrl+O`, Tern's toggle) always draw in full; display only, the session and model context are untouched. `block.args` and `block.result` are storoslop's live objects: read them, never mutate them.
 - Changing a block that already scrolled into terminal scrollback replays the whole scrollback once; avoid changing old blocks often.
 
 Details: [transcript presenter](../extensions.md#transcript-presenter).

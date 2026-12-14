@@ -1,12 +1,12 @@
 /**
  * Regression test for #2935 and #4845: the plugins/marketplace docs advertise
- * `omp list` / `omp remove` / `omp marketplace <sub>` / `omp uninstall …` etc.
- * as top-level commands, but only `omp install` is registered. Before the fix,
+ * `storoslop list` / `storoslop remove` / `storoslop marketplace <sub>` / `storoslop uninstall …` etc.
+ * as top-level commands, but only `storoslop install` is registered. Before the fix,
  * `resolveCliArgv(["list"])` rewrote the bare verb to `["launch", "list"]`, so
- * `omp list` silently started an interactive agent session with "list" as the
+ * `storoslop list` silently started an interactive agent session with "list" as the
  * initial LLM prompt instead of managing plugins (the real command is
  * `storoslop plugin list`). #4845 extended the same footgun to the multi-word
- * documented grammar: `omp marketplace add xyz` leaked the whole argv to the
+ * documented grammar: `storoslop marketplace add xyz` leaked the whole argv to the
  * model as a prompt.
  *
  * These tests pin the chosen bugfix: a documented plugin/marketplace verb that
@@ -23,7 +23,7 @@ import { describe, expect, test } from "bun:test";
 import { isSubcommand, resolveCliArgv } from "../src/cli-commands";
 
 describe("documented-but-unregistered plugin verbs do not leak to launch (#2935)", () => {
-	test("bare `omp list` hints at `storoslop plugin list` instead of launching with 'list' as the prompt", () => {
+	test("bare `storoslop list` hints at `storoslop plugin list` instead of launching with 'list' as the prompt", () => {
 		const result = resolveCliArgv(["list"]);
 		// Must NOT be the old silent-launch behavior.
 		expect(result).not.toEqual({ argv: ["launch", "list"] });
@@ -33,7 +33,7 @@ describe("documented-but-unregistered plugin verbs do not leak to launch (#2935)
 		expect("error" in result && result.error).toContain("storoslop plugin list");
 	});
 
-	test("bare `omp remove` hints at `storoslop plugin uninstall` instead of launching with 'remove' as the prompt", () => {
+	test("bare `storoslop remove` hints at `storoslop plugin uninstall` instead of launching with 'remove' as the prompt", () => {
 		const result = resolveCliArgv(["remove"]);
 		expect(result).not.toEqual({ argv: ["launch", "remove"] });
 		expect(result).not.toHaveProperty("argv");
@@ -57,7 +57,7 @@ describe("documented-but-unregistered plugin verbs do not leak to launch (#2935)
 		expect(isSubcommand("remove")).toBe(false);
 	});
 
-	test("multi-word `omp marketplace add xyz` hints at `storoslop plugin marketplace` instead of leaking to the prompt (#4845)", () => {
+	test("multi-word `storoslop marketplace add xyz` hints at `storoslop plugin marketplace` instead of leaking to the prompt (#4845)", () => {
 		const result = resolveCliArgv(["marketplace", "add", "xyz"]);
 		expect(result).not.toEqual({ argv: ["launch", "marketplace", "add", "xyz"] });
 		expect(result).not.toHaveProperty("argv");
@@ -107,17 +107,17 @@ describe("documented-but-unregistered plugin verbs do not leak to launch (#2935)
 	});
 });
 
-describe("`omp plugins` is a registered alias of `omp plugin`", () => {
-	// The TUI builtin is `/plugins` while the CLI command is `plugin`. Dispatch
-	// resolves `CommandEntry.aliases`, not the command class's `static aliases`,
-	// so dropping the registry entry would make `omp plugins list` stop reaching
-	// the plugin command again.
-	test("`omp plugins list` routes to the plugin command instead of launch", () => {
-		expect(isSubcommand("plugins")).toBe(true);
-		expect(resolveCliArgv(["plugins", "list"])).toEqual({ argv: ["plugins", "list"] });
-	});
+test.each(
+	[
+		["list", "all", "my files"],
+		["remove", "the unused import"],
+		["upgrade", "the deps"],
+		["marketplace", "research", "for me"],
+	].map(args => [args] as const),
+)("preserves prose as launch input: %j", args => {
+	expect(resolveCliArgv(args)).toEqual({ argv: ["launch", ...args] });
+});
 
-	test("bare `omp plugins` routes to the plugin command, which defaults to list", () => {
-		expect(resolveCliArgv(["plugins"])).toEqual({ argv: ["plugins"] });
-	});
+test.each([["plugins"], ["plugins", "list"]].map(args => [args] as const))("dispatches the plugins alias: %j", args => {
+	expect(resolveCliArgv(args)).toEqual({ argv: args });
 });

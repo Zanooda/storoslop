@@ -118,20 +118,6 @@ describe("headless advisor drain with a fallback reviewer", () => {
 		const backupAdvisor = createMockModel({
 			handler: () => ({ content: [], stopReason: "stop", delayMs: backupDelayMs }),
 		});
-		const advisorStreamFn = (
-			model: Model<Api>,
-			context: Context,
-			options?: SimpleStreamOptions,
-		): AssistantMessageEventStream =>
-			model.id === BACKUP_ADVISOR
-				? backupAdvisor.stream(model, context, options)
-				: unavailableAdvisor.stream(model, context, options);
-
-		const agent = new Agent({
-			getApiKey: () => "test-key",
-			initialState: { model: primaryModel, systemPrompt: ["Test"], tools: [] },
-			streamFn: primary.stream,
-		});
 		const settings = Settings.isolated({
 			"compaction.enabled": false,
 			"retry.baseDelayMs": 1,
@@ -142,11 +128,16 @@ describe("headless advisor drain with a fallback reviewer", () => {
 		authStorage.keys.setRuntime("anthropic", "test-key");
 		authStorage.keys.setRuntime("storoslop", "test-key");
 		const advised = new AgentSession({
-			agent,
+			agent: new Agent({
+				getApiKey: () => "test-key",
+				initialState: { model: primaryModel, systemPrompt: ["Test"], tools: [] },
+				streamFn: primary.stream,
+			}),
 			sessionManager: SessionManager.inMemory(),
 			settings,
 			modelRegistry: new ModelRegistry(authStorage, tempDir.join("models.yml")),
-			advisorStreamFn,
+			advisorStreamFn: (model: Model<Api>, context: Context, options?: SimpleStreamOptions) =>
+				(model.id === BACKUP_ADVISOR ? backupAdvisor : unavailableAdvisor).stream(model, context, options),
 		});
 		session = advised;
 		expect(advised.setAdvisorEnabled(true)).toBe(true);

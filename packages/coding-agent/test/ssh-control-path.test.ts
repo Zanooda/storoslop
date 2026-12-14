@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import { TempDir } from "@oh-my-pi/pi-utils";
 import { controlPathFitsBudget, resolveSshControlDir, sshControlFallbackDir } from "../src/ssh/connection-manager";
 import { assertOwnerPrivateDir, ownerPrivateDirError } from "../src/utils/owner-private-dir";
 
@@ -40,7 +39,7 @@ describe("sshControlFallbackDir", () => {
 		const a = sshControlFallbackDir(canonicalDir, 501);
 		const b = sshControlFallbackDir(canonicalDir, 501);
 		expect(a).toBe(b);
-		expect(a).toBe("/tmp/omp-8b1dd6c21fd7e0105efe");
+		expect(a).toBe("/tmp/storoslop-8b1dd6c21fd7e0105efe");
 		expect(Buffer.byteLength(a)).toBe(29);
 		const tempBind = path.join(a, `${"a".repeat(40)}.sock.${"b".repeat(16)}`);
 		expect(Buffer.byteLength(tempBind)).toBe(92);
@@ -51,7 +50,7 @@ describe("sshControlFallbackDir", () => {
 	it("isolates distinct canonical control directories and uids", () => {
 		const base = "/Users/arthur/.storoslop/ssh-control";
 		expect(sshControlFallbackDir(base, 501)).not.toBe(
-			sshControlFallbackDir("/different/xdg/state/omp/ssh-control", 501),
+			sshControlFallbackDir("/different/xdg/state/storoslop/ssh-control", 501),
 		);
 		expect(sshControlFallbackDir(base, 501)).not.toBe(sshControlFallbackDir(base, 502));
 	});
@@ -69,7 +68,7 @@ describe("resolveSshControlDir", () => {
 	it("relocates to the bounded shared fallback when the canonical dir overflows", () => {
 		const canonicalDir = "/Users/arthur/.storoslop/profiles/upstream/ssh-control";
 		const choice = resolveSshControlDir({ canonicalDir, platform: "darwin", uid: 501, tmpBase: "/tmp" });
-		expect(choice).toEqual({ dir: "/tmp/omp-8b1dd6c21fd7e0105efe", shared: true });
+		expect(choice).toEqual({ dir: "/tmp/storoslop-8b1dd6c21fd7e0105efe", shared: true });
 		expect(controlPathFitsBudget(choice.dir, "darwin")).toBe(true);
 	});
 
@@ -110,42 +109,29 @@ describe("ownerPrivateDirError", () => {
 });
 
 describe("assertOwnerPrivateDir", () => {
-	let scratch: string;
-
-	afterEach(() => {
-		if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
-	});
-
-	const mkScratch = () => {
-		scratch = fs.mkdtempSync(path.join(os.tmpdir(), "omp-ssh-guard-"));
-		return scratch;
-	};
-
-	// POSIX mode bits and O_NOFOLLOW: Windows has neither (modes read back 0666).
 	const posixIt = it.skipIf(process.platform === "win32");
 
-	posixIt("accepts a real owner-private directory and normalizes loose perms in place", () => {
-		const dir = path.join(mkScratch(), "ctl");
-		fs.mkdirSync(dir, { mode: 0o755 });
+	posixIt("normalizes loose permissions on the real directory in place", () => {
+		using root = TempDir.createSync("storoslop-ssh-guard-");
+		const dir = root.join("ctl");
+		fs.mkdirSync(dir);
 		fs.chmodSync(dir, 0o755);
-		expect(() => assertOwnerPrivateDir(dir, "SSH control directory")).not.toThrow();
+		assertOwnerPrivateDir(dir, "SSH control directory");
 		expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
 	});
 
-	posixIt("refuses a symlinked final component without following it (TOCTOU swap guard)", () => {
-		const root = mkScratch();
-		const victim = path.join(root, "victim");
+	posixIt("refuses a symlinked final component even when its target is valid", () => {
+		using root = TempDir.createSync("storoslop-ssh-guard-");
+		const victim = root.join("victim");
+		const link = root.join("ctl");
 		fs.mkdirSync(victim, { mode: 0o700 });
-		const link = path.join(root, "ctl");
 		fs.symlinkSync(victim, link);
-		// A symlink pointing at an otherwise-valid 0700 directory must still be
-		// rejected: O_NOFOLLOW refuses the link itself, so a later re-target cannot
-		// slip a foreign directory past the guard.
 		expect(() => assertOwnerPrivateDir(link, "SSH control directory")).toThrow("is a symlink");
 	});
 
 	it("refuses a non-directory", () => {
-		const file = path.join(mkScratch(), "ctl");
+		using root = TempDir.createSync("storoslop-ssh-guard-");
+		const file = root.join("ctl");
 		fs.writeFileSync(file, "");
 		expect(() => assertOwnerPrivateDir(file, "SSH control directory")).toThrow("is not a directory");
 	});

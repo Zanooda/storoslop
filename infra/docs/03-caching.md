@@ -19,8 +19,8 @@ probes the environment, then emits a bazelrc fragment (`rc` output) for
 `bazelisk --bazelrc=…`:
 
 - **`BAZEL_REMOTE_USER` and `BAZEL_REMOTE_PASSWORD` unset** (the current case —
-  no workflow sets them): `--config=ci`, `--disk_cache=$HOME/.cache/omp-bazel-disk`,
-  `--repository_cache=$HOME/.cache/omp-bazel-repo`, restored through
+  no workflow sets them): `--config=ci`, `--disk_cache=$HOME/.cache/storoslop-bazel-disk`,
+  `--repository_cache=$HOME/.cache/storoslop-bazel-repo`, restored through
   actions/cache (the save happens in `bazel-natives`, on `main` only).
 - **Both set**: the cluster remote-cache branch —
   `--remote_cache=grpcs://bazel-remote.bazel-cache.svc.cluster.local:9092`,

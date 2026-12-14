@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { getLatestRelease, runUpdateCommand } from "../../src/cli/update-cli";
 
-type FetchInput = string | URL | Request;
-type FetchInit = RequestInit | BunFetchRequestInit;
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 const FORK_RELEASE_URL = "https://api.github.com/repos/Zanooda/storoslop/releases/latest";
 const FORK_RELEASE = { tag_name: "v999.0.0" };

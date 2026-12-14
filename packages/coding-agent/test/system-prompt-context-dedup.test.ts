@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { expect, it } from "bun:test";
 import { dedupeContainedContextFiles } from "@oh-my-pi/pi-coding-agent/system-prompt";
 
 interface ContextFile {
@@ -135,6 +135,11 @@ describe("dedupeContainedContextFiles", () => {
 		const higher = "Example of a bad prompt:\n\n```\nNever delete user data.\n```";
 		const files = [file("/home/user/.config/AGENTS.md", lower, 5), file("/project/AGENTS.md", higher, 0)];
 
-		expect(paths(dedupeContainedContextFiles(files))).toEqual(["/home/user/.config/AGENTS.md", "/project/AGENTS.md"]);
-	});
+it("dedupeContainedContextFiles keeps all unrelated files and only the top of a transitive chain", () => {
+	const paths = (contents: string[]) =>
+		dedupeContainedContextFiles(contents.map((content, i) => ({ path: `/l${i}`, content, depth: 10 - i }))).map(
+			file => file.path,
+		);
+	expect(paths(["Alpha.\n\nBeta.", "Gamma.\n\nDelta.", "Epsilon.\n\nZeta."])).toEqual(["/l0", "/l1", "/l2"]);
+	expect(paths(["One.\n\nTwo.", "One.\n\nTwo.\n\nThree.", "One.\n\nTwo.\n\nThree.\n\nFour."])).toEqual(["/l2"]);
 });

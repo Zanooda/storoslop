@@ -1,22 +1,10 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "bun:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { computeBankScope, ensureBankExists } from "@oh-my-pi/pi-coding-agent/hindsight/bank";
 import { HindsightApi } from "@oh-my-pi/pi-coding-agent/hindsight/client";
-import type { HindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
-
-// Isolate `git` invocations in this file from the host's global config —
-// `~/.gitconfig` commit signing or template hooks would otherwise turn the
-// worktree fixture's `git init`/`git commit`/`git worktree add` into a flaky
-// dance. Mirrors the isolation in `test/tools/gh.test.ts`.
-process.env.GIT_CONFIG_GLOBAL = "/dev/null";
-process.env.GIT_CONFIG_SYSTEM = "/dev/null";
-process.env.GIT_CONFIG_NOSYSTEM = "1";
-process.env.GIT_TERMINAL_PROMPT = "0";
-process.env.GIT_ASKPASS = "true";
-delete process.env.XDG_CONFIG_HOME;
+import { TempDir } from "@oh-my-pi/pi-utils";
+import { hindsightConfig as config } from "./helpers/ucodingagen25";
 
 function runGit(cwd: string, args: string[]): string {
 	const result = Bun.spawnSync(["git", ...args], {
@@ -25,6 +13,9 @@ function runGit(cwd: string, args: string[]): string {
 		stderr: "pipe",
 		env: {
 			...process.env,
+			GIT_CONFIG_GLOBAL: "/dev/null",
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_TERMINAL_PROMPT: "0",
 			GIT_AUTHOR_NAME: "Test User",
 			GIT_AUTHOR_EMAIL: "test@example.com",
 			GIT_COMMITTER_NAME: "Test User",
@@ -39,38 +30,6 @@ function runGit(cwd: string, args: string[]): string {
 	return new TextDecoder().decode(result.stdout).trim();
 }
 
-const baseConfig = (overrides: Partial<HindsightConfig> = {}): HindsightConfig => ({
-	hindsightApiUrl: "http://localhost:8888",
-	hindsightApiToken: null,
-	bankId: null,
-	bankIdPrefix: "",
-	scoping: "global",
-	globalScope: false,
-	bankMission: "",
-	retainMission: null,
-	autoRecall: true,
-	autoRetain: true,
-	retainMode: "full-session",
-	retainEveryNTurns: 3,
-	retainOverlapTurns: 2,
-	retainContext: "omp",
-	recallBudget: "mid",
-	recallMaxTokens: 1024,
-	recallTypes: ["world", "experience"],
-	recallContextTurns: 1,
-	recallMaxQueryChars: 800,
-	recallPromptPreamble: "preamble",
-	debug: false,
-	requestTimeoutMs: 30_000,
-	reflectTimeoutMs: 120_000,
-	recallTimeoutMs: 30_000,
-	retainTimeoutMs: 60_000,
-	mentalModelsEnabled: false,
-	mentalModelAutoSeed: false,
-	mentalModelMaxRenderChars: 16_000,
-	...overrides,
-});
-
 describe("computeBankScope", () => {
 	// Project labels come from the native vcs binding, which resolves every temp
 	// directory in this environment to the same root, collapsing these cases.
@@ -82,7 +41,7 @@ describe("computeBankScope", () => {
 		});
 
 		it("falls back to the default bank name when bankId is unset", () => {
-			expect(computeBankScope(baseConfig(), "/whatever")).toEqual({ bankId: "omp" });
+			expect(computeBankScope(baseConfig(), "/whatever")).toEqual({ bankId: "storoslop" });
 		});
 
 		it("applies the configured prefix", () => {
@@ -95,19 +54,19 @@ describe("computeBankScope", () => {
 	describe("scoping=per-project", () => {
 		it.skip("appends the cwd basename to the base bank id", () => {
 			expect(computeBankScope(baseConfig({ scoping: "per-project" }), "/work/proj")).toEqual({
-				bankId: "omp-proj",
+				bankId: "storoslop-proj",
 			});
 		});
 
 		it("appends `unknown` for an empty cwd", () => {
 			expect(computeBankScope(baseConfig({ scoping: "per-project" }), "")).toEqual({
-				bankId: "omp-unknown",
+				bankId: "storoslop-unknown",
 			});
 		});
 
 		it.skip("lowercases the project segment so one checkout maps to one bank", () => {
 			expect(computeBankScope(baseConfig({ scoping: "per-project" }), "/work/General")).toEqual({
-				bankId: "omp-general",
+				bankId: "storoslop-general",
 			});
 		});
 
@@ -123,7 +82,7 @@ describe("computeBankScope", () => {
 	describe("scoping=per-project-tagged", () => {
 		it.skip("keeps the base bank id and emits project tags with `any` match", () => {
 			expect(computeBankScope(baseConfig({ scoping: "per-project-tagged" }), "/work/proj")).toEqual({
-				bankId: "omp",
+				bankId: "storoslop",
 				retainTags: ["project:proj"],
 				recallTags: ["project:proj"],
 				recallTagsMatch: "any",
@@ -191,7 +150,7 @@ describe("computeBankScope", () => {
 
 		it("uses the primary root basename for the per-project bank id from a worktree", () => {
 			expect(computeBankScope(baseConfig({ scoping: "per-project" }), worktreeRoot)).toEqual({
-				bankId: "omp-myrepo",
+				bankId: "storoslop-myrepo",
 			});
 		});
 
@@ -201,7 +160,7 @@ describe("computeBankScope", () => {
 			expect(fromA.retainTags).toEqual(["project:bare-repo.git"]);
 			expect(fromB).toEqual(fromA);
 			expect(computeBankScope(baseConfig({ scoping: "per-project" }), bareWorktreeB)).toEqual({
-				bankId: "omp-bare-repo.git",
+				bankId: "storoslop-bare-repo.git",
 			});
 		});
 
@@ -270,11 +229,11 @@ describe("ensureBankExists", () => {
 	it("calls createBank exactly once per bank id and forwards the mission body", async () => {
 		createSpy = vi.spyOn(HindsightApi.prototype, "createBank").mockResolvedValue({} as never);
 		const seen = new Set<string>();
-		const config = baseConfig({ bankMission: "remember everything", retainMission: "extract facts" });
+		const opts = config({ bankMission: "remember everything", retainMission: "extract facts" });
 
-		await ensureBankExists(client, "bank-a", config, seen);
-		await ensureBankExists(client, "bank-a", config, seen);
-		await ensureBankExists(client, "bank-b", config, seen);
+		await ensureBankExists(client, "bank-a", opts, seen);
+		await ensureBankExists(client, "bank-a", opts, seen);
+		await ensureBankExists(client, "bank-b", opts, seen);
 
 		expect(createSpy).toHaveBeenCalledTimes(2);
 		expect(createSpy).toHaveBeenCalledWith(
@@ -293,8 +252,8 @@ describe("ensureBankExists", () => {
 		createSpy = vi.spyOn(HindsightApi.prototype, "createBank").mockResolvedValue({} as never);
 		const seen = new Set<string>();
 
-		await ensureBankExists(client, "bank", baseConfig({ bankMission: "" }), seen);
-		await ensureBankExists(client, "bank", baseConfig({ bankMission: "   " }), seen);
+		await ensureBankExists(client, "bank", config({ bankMission: "" }), seen);
+		await ensureBankExists(client, "bank", config({ bankMission: "   " }), seen);
 
 		expect(createSpy).toHaveBeenCalledTimes(1);
 		expect(createSpy).toHaveBeenCalledWith(
@@ -307,9 +266,9 @@ describe("ensureBankExists", () => {
 	it("swallows API failures and does not mark the bank as initialised", async () => {
 		createSpy = vi.spyOn(HindsightApi.prototype, "createBank").mockRejectedValue(new Error("HTTP 500"));
 		const seen = new Set<string>();
-		const config = baseConfig({ bankMission: "do the thing" });
+		const opts = config({ bankMission: "do the thing" });
 
-		await expect(ensureBankExists(client, "bank-x", config, seen)).resolves.toBeUndefined();
+		await expect(ensureBankExists(client, "bank-x", opts, seen)).resolves.toBeUndefined();
 		expect(seen.has("bank-x")).toBe(false);
 	});
 });

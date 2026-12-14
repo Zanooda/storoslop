@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi, afterAll } from "bun:test";
 import * as path from "node:path";
 import { Agent, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import { Effort, type Model } from "@oh-my-pi/pi-ai";
+import { Effort } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import {
@@ -11,9 +11,8 @@ import {
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { AUTO_THINKING, toReasoningEffort } from "@oh-my-pi/pi-tui/thinking";
+import { AUTO_THINKING, toReasoningEffort } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
@@ -35,7 +34,7 @@ describe("advisor auto thinking level", () => {
 	afterAll(resetChatProviderRestrictionForTest);
 	let authStorage: AuthStorage;
 	let modelRegistry: ModelRegistry;
-	let model: Model;
+	const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
 
 	beforeAll(async () => {
 		authStorage = createInMemoryAuthStorage();
@@ -102,109 +101,56 @@ describe("advisor auto thinking level", () => {
 		return session;
 	}
 
-	it("follows the primary session's auto level instead of the medium fallback", () => {
-		const s = newSession();
-		s.setThinkingLevel(AUTO_THINKING);
-		expect(s.isAutoThinking).toBe(true);
-		const primaryLevel = s.thinkingLevel;
-		// The provisional auto level is deliberately above the advisor's medium
-		// fallback, so a passing assertion cannot be the old behavior.
-		expect(primaryLevel).not.toBe(Effort.Medium);
-
+	function enable(s: AgentSession, level: Parameters<AgentSession["setThinkingLevel"]>[0]) {
+		s.setThinkingLevel(level);
 		expect(s.setAdvisorEnabled(true)).toBe(true);
 		const advisor = s.getAdvisorAgent();
-		if (!advisor) throw new Error("Expected advisor Agent to be live");
-		expect(advisor.state.thinkingLevel).toBe(toReasoningEffort(primaryLevel));
-	});
+		if (!advisor) throw new Error("Expected an advisor agent");
+		return advisor;
+	}
 
-	it("drops to the build-time default at the next review boundary when the primary turns thinking off", async () => {
-		const mock = createMockModel({ handler: { content: ["primary complete"] } });
-		const s = newSession(mock.stream);
-		s.setThinkingLevel(Effort.High);
-		expect(s.setAdvisorEnabled(true)).toBe(true);
-		const advisor = s.getAdvisorAgent();
-		if (!advisor) throw new Error("Expected advisor Agent to be live");
-		expect(advisor.state.thinkingLevel).toBe(Effort.High);
+	async function review(s: AgentSession, prompt = "review this") {
+		await s.agent.prompt(prompt);
+		expect(await s.waitForAdvisorCatchup(5000)).toBe(true);
+	}
 
-		s.setThinkingLevel(ThinkingLevel.Off);
-		await s.agent.prompt("do work");
-		await s.waitForAdvisorCatchup(2000);
-		expect(s.getAdvisorAgent()).toBe(advisor);
-		expect(advisor.state.thinkingLevel).toBe(Effort.Medium);
+	it.each(["off", "auto", "pinned"] as const)(
+		"retunes the same live advisor at the boundary when moving to %s",
+		async target => {
+			const mock = createMockModel({ handler: { content: ["primary complete"] } });
+			const s = newSession(mock.stream, {}, mock.stream);
+			const initial = target === "pinned" ? AUTO_THINKING : Effort.Low;
+			const advisor = enable(s, initial);
+			const initialEffort = toReasoningEffort(s.thinkingLevel);
+			expect(advisor.state.thinkingLevel).toBe(initialEffort);
+			if (initial === AUTO_THINKING) expect(initialEffort).not.toBe(Effort.Medium);
+			const setModel = vi.spyOn(advisor, "setModel");
+			const invalidate =
+				advisor.appendOnlyContext && vi.spyOn(advisor.appendOnlyContext, "invalidateForModelChange");
+			const previousMessages = advisor.state.messages.length;
+			s.setThinkingLevel(target === "off" ? ThinkingLevel.Off : target === "auto" ? AUTO_THINKING : Effort.Low);
+			const expected = target === "off" ? Effort.Medium : toReasoningEffort(s.thinkingLevel);
+			expect(expected).not.toBe(initialEffort);
+			expect(advisor.state.thinkingLevel).toBe(initialEffort);
+			await review(s);
+			expect(s.getAdvisorAgent()).toBe(advisor);
+			expect(advisor.state.thinkingLevel).toBe(expected);
+			expect(setModel).not.toHaveBeenCalled();
+			expect(invalidate?.mock.calls.length ?? 0).toBe(0);
+			expect(advisor.state.messages.length).toBeGreaterThanOrEqual(previousMessages);
+			expect(s.formatAdvisorHistoryAsText()).toContain(`Thinking Level: ${expected}`);
+			if (target === "off") {
+				s.setAdvisorEnabled(false);
+				expect(enable(s, ThinkingLevel.Off).state.thinkingLevel).toBe(Effort.Medium);
+			}
+		},
+	);
 
-		// The live retune and a fresh build agree on the level.
-		s.setAdvisorEnabled(false);
-		expect(s.setAdvisorEnabled(true)).toBe(true);
-		expect(s.getAdvisorAgent()?.state.thinkingLevel).toBe(Effort.Medium);
-	});
-
-	it("retunes the live advisor at the turn boundary without rebuilding or resetting it", async () => {
-		const mock = createMockModel({ responses: [{ content: ["primary complete"] }] });
-		const s = newSession(mock.stream);
-		// Build the advisor while the primary is pinned low: a later move off low
-		// can only come from the turn-boundary retune.
-		s.setThinkingLevel(Effort.Low);
-		expect(s.setAdvisorEnabled(true)).toBe(true);
-		const advisorBefore = s.getAdvisorAgent();
-		if (!advisorBefore) throw new Error("Expected advisor Agent to be live");
-		expect(advisorBefore.state.thinkingLevel).toBe(Effort.Low);
-
-		// Switching the primary to auto must not, by itself, move the advisor:
-		// only a review boundary retunes it.
-		s.setThinkingLevel(AUTO_THINKING);
-		const primaryAuto = toReasoningEffort(s.thinkingLevel);
-		expect(primaryAuto).not.toBe(Effort.Low);
-		expect(advisorBefore.state.thinkingLevel).toBe(Effort.Low);
-
-		// The retune must move the effort only: switching models or invalidating
-		// the append-only prefix would throw away the advisor's cached context.
-		const setModel = vi.spyOn(advisorBefore, "setModel");
-		const invalidate = advisorBefore.appendOnlyContext
-			? vi.spyOn(advisorBefore.appendOnlyContext, "invalidateForModelChange")
-			: undefined;
-		const messagesBefore = advisorBefore.state.messages.length;
-
-		await s.agent.prompt("do work");
-		await s.waitForAdvisorCatchup(2000);
-
-		expect(s.getAdvisorAgent()).toBe(advisorBefore);
-		expect(advisorBefore.state.thinkingLevel).toBe(primaryAuto);
-		expect(setModel).not.toHaveBeenCalled();
-		expect(invalidate?.mock.calls.length ?? 0).toBe(0);
-		expect(advisorBefore.state.messages.length).toBeGreaterThanOrEqual(messagesBefore);
-		// `/dump advisor` is the one UI surface that shows the advisor's own
-		// effort (the status-line tail is the primary's level), so the retune
-		// must be visible there too.
-		expect(s.formatAdvisorHistoryAsText()).toContain(`Thinking Level: ${primaryAuto}`);
-	});
-
-	it("follows the primary off auto onto a pinned level at the next review boundary", async () => {
-		const mock = createMockModel({ responses: [{ content: ["primary complete"] }] });
-		const s = newSession(mock.stream);
-		s.setThinkingLevel(AUTO_THINKING);
-		expect(s.setAdvisorEnabled(true)).toBe(true);
-		const advisorBefore = s.getAdvisorAgent();
-		if (!advisorBefore) throw new Error("Expected advisor Agent to be live");
-		const primaryAuto = toReasoningEffort(s.thinkingLevel);
-		expect(advisorBefore.state.thinkingLevel).toBe(primaryAuto);
-		// The pinned level must differ from the one the advisor inherited, so a
-		// passing assertion cannot be the advisor staying where it was.
-		expect(primaryAuto).not.toBe(Effort.Low);
-
-		s.setThinkingLevel(Effort.Low);
-		expect(s.isAutoThinking).toBe(false);
-		await s.agent.prompt("do work");
-		await s.waitForAdvisorCatchup(2000);
-
-		expect(s.getAdvisorAgent()).toBe(advisorBefore);
-		expect(advisorBefore.state.thinkingLevel).toBe(Effort.Low);
-	});
-
-	it("an auto advisor on a retry-fallback model is not retuned when the primary's level changes; it follows again once back on its main model", async () => {
+	function retryingAdvisor(chain: string, policy?: "never" | "cooldown-expiry") {
 		const primary = createMockModel({ handler: { content: ["primary complete"] } });
-		const advisorMock = createMockModel();
+		const mock = createMockModel();
 		const wire: string[] = [];
-		let quotaFailed = false;
+		let failed = false;
 		const s = newSession(
 			primary.stream,
 			{
@@ -220,26 +166,18 @@ describe("advisor auto thinking level", () => {
 						throw: "Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 60s.",
 					});
 				} else {
-					advisorMock.push({ content: ["advisor ok"] });
+					mock.push({ content: ["advisor ok"] });
 				}
-				return advisorMock.stream(m, context, options);
+				return mock.stream(m, context, options);
 			},
 		);
 		vi.spyOn(modelRegistry.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
-		s.setThinkingLevel(Effort.Low);
-		expect(s.setAdvisorEnabled(true)).toBe(true);
-		const advisor = s.getAdvisorAgent();
-		if (!advisor) throw new Error("Expected advisor Agent to be live");
-		// The failed review falls back asynchronously, after catch-up reports.
 		const fellBack = Promise.withResolvers<void>();
 		s.subscribe(event => {
 			if (event.type === "retry_fallback_succeeded") fellBack.resolve();
 		});
-		const review = async (prompt: string) => {
-			await s.agent.prompt(prompt);
-			expect(await s.waitForAdvisorCatchup(5000)).toBe(true);
-			return wire.at(-1);
-		};
+		return { s, wire, fellBack: fellBack.promise };
+	}
 
 		await s.agent.prompt("quota fails over to the fallback");
 		await fellBack.promise;
@@ -281,60 +219,22 @@ describe("advisor auto thinking level", () => {
 					},
 				],
 			});
-			const primary = createMockModel({ handler: { content: ["primary complete"] } });
-			const advisorMock = createMockModel();
-			const wire: Array<{ id: string; reasoning: Effort | undefined }> = [];
-			let failed = false;
-			const s = newSession(
-				primary.stream,
-				{
-					"advisor.syncBacklog": "1",
-					"retry.baseDelayMs": 5,
-					"retry.fallbackRevertPolicy": revertPolicy,
-					"retry.fallbackChains": { advisor: [`${provider}/fallback:auto`] },
-				},
-				(m, context, options) => {
-					wire.push({ id: m.id, reasoning: options?.reasoning });
-					if (m.id === model.id && !failed) {
-						failed = true;
-						advisorMock.push({
-							throw: "Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 60s.",
-						});
-					} else {
-						advisorMock.push({ content: ["advisor ok"] });
-					}
-					return advisorMock.stream(m, context, options);
-				},
-			);
-			vi.spyOn(modelRegistry.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
+			const { s, wire, fellBack } = retryingAdvisor(`${provider}/fallback:auto`, revertPolicy);
 			s.settings.setModelRole("advisor", `${model.provider}/${model.id}:low`);
-			s.setThinkingLevel(Effort.High);
-			expect(s.setAdvisorEnabled(true)).toBe(true);
-			const advisor = s.getAdvisorAgent();
-			if (!advisor) throw new Error("Expected advisor Agent to be live");
-			const fellBack = Promise.withResolvers<void>();
-			s.subscribe(event => {
-				if (event.type === "retry_fallback_succeeded") fellBack.resolve();
-			});
-
+			const advisor = enable(s, Effort.High);
 			await s.agent.prompt("fall back from fixed effort to auto");
-			await fellBack.promise;
-			expect(wire).toEqual([
-				{ id: model.id, reasoning: Effort.Low },
-				{ id: "fallback", reasoning: Effort.High },
-			]);
+			await fellBack;
+			expect(wire).toEqual([`${model.id}:low`, "fallback:high"]);
 
 			s.setThinkingLevel(Effort.Medium);
-			await s.agent.prompt("follow the next primary turn");
-			expect(await s.waitForAdvisorCatchup(5000)).toBe(true);
-			expect(wire.at(-1)).toEqual({ id: "fallback", reasoning: Effort.Medium });
+			await review(s);
+			expect(wire.at(-1)).toBe("fallback:medium");
 			expect(s.getAdvisorAgent()).toBe(advisor);
 
 			if (revertPolicy === "cooldown-expiry") {
 				vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
-				await s.agent.prompt("restore the fixed-effort advisor");
-				expect(await s.waitForAdvisorCatchup(5000)).toBe(true);
-				expect(wire.at(-1)).toEqual({ id: model.id, reasoning: Effort.Low });
+				await review(s, "cooldown expired");
+				expect(wire.at(-1)).toBe(`${model.id}:low`);
 			}
 		});
 	}

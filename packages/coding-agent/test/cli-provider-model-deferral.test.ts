@@ -1,73 +1,84 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
+import { afterAll, afterEach, describe, expect, test, vi } from "bun:test";
 import * as path from "node:path";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { buildSessionOptions } from "@oh-my-pi/pi-coding-agent/main";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@oh-my-pi/pi-utils";
+import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
-// An id the startup catalog lacks may still come from an extension or account
-// discovery, so `--provider p --model id` defers like `--model p/id` instead of
-// exiting before either has run.
+// An id the startup catalog lacks may still come from an extension or account discovery, so
+// `--provider p --model id` defers like `--model p/id` instead of exiting before either has run.
 describe("--provider with a model the startup catalog lacks", () => {
-	let tempDir: string;
-	let authStorage: AuthStorage;
-	let modelRegistry: ModelRegistry;
-
-	beforeAll(async () => {
-		tempDir = path.join(os.tmpdir(), `pi-cli-provider-deferral-${Snowflake.next()}`);
-		fs.mkdirSync(tempDir, { recursive: true });
-		authStorage = await AuthStorage.create(path.join(tempDir, "auth.db"));
-		modelRegistry = new ModelRegistry(authStorage, path.join(tempDir, "models.yml"));
-	});
-
+	const tempDir = TempDir.createSync("pi-cli-provider-deferral-");
+	const authStorage = createInMemoryAuthStorage();
+	authStorage.keys.setRuntime("anthropic", "test-key");
+	const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
 	afterAll(() => {
 		authStorage.close();
-		if (tempDir && fs.existsSync(tempDir)) removeSyncWithRetries(tempDir);
+		tempDir.removeSync();
 	});
+	afterEach(() => vi.restoreAllMocks());
 
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	async function deferredPattern(cliArgs: string[]): Promise<string | string[] | undefined> {
-		authStorage.keys.setRuntime("anthropic", "test-key");
+	test.each([
+		["defers the provider-qualified selector", "anthropic", "claude-unreleased-9", "anthropic/claude-unreleased-9"],
+		[
+			"does not double the provider prefix",
+			"anthropic",
+			"anthropic/claude-unreleased-9",
+			"anthropic/claude-unreleased-9",
+		],
+		["defers a discovery provider that holds no models yet", "proxy", "some-model", "proxy/some-model"],
+	])("%s", async (_label, provider, model, expected) => {
+		const hasProvider = modelRegistry.hasProvider.bind(modelRegistry);
+		vi.spyOn(modelRegistry, "hasProvider").mockImplementation(id => id === "proxy" || hasProvider(id));
 		vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
 			throw new Error(`buildSessionOptions exited with ${code}`);
 		});
 		vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const options = await buildSessionOptions(
-			parseArgs(cliArgs),
+			parseArgs(["--provider", provider, "--model", model]),
 			[],
 			SessionManager.inMemory(),
 			modelRegistry,
 			Settings.isolated(),
 		);
-		return options.modelPattern;
-	}
-
-	test("defers the provider-qualified selector to post-extension resolution", async () => {
-		expect(await deferredPattern(["--provider", "anthropic", "--model", "claude-unreleased-9"])).toBe(
-			"anthropic/claude-unreleased-9",
-		);
-	});
-
-	test("does not double the provider prefix", async () => {
-		expect(await deferredPattern(["--provider", "anthropic", "--model", "anthropic/claude-unreleased-9"])).toBe(
-			"anthropic/claude-unreleased-9",
-		);
-	});
-
-	test("defers a discovery provider that holds no models until its refresh", async () => {
-		const hasProvider = modelRegistry.hasProvider.bind(modelRegistry);
-		vi.spyOn(modelRegistry, "hasProvider").mockImplementation(id => id === "proxy" || hasProvider(id));
-		expect(await deferredPattern(["--provider", "proxy", "--model", "some-model"])).toBe("proxy/some-model");
+		expect(options.modelPattern).toBe(expected);
 	});
 });
+
+// A colon inside an id (`auto:eea`, a gateway's region rule) is not a thinking suffix, so an
+// extension-registered id that has one defers too. A real thinking suffix still fails here.
+describe("--model with a colon in a model id the startup catalog lacks", () => {
+	const tempDir = TempDir.createSync("pi-cli-colon-deferral-");
+	const authStorage = createInMemoryAuthStorage();
+	const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
+	afterAll(() => {
+		authStorage.close();
+		tempDir.removeSync();
+	});
+	afterEach(() => vi.restoreAllMocks());
+
+	function build(args: string[]) {
+		vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
+			throw new Error(`buildSessionOptions exited with ${code}`);
+		});
+		vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		return buildSessionOptions(parseArgs(args), [], SessionManager.inMemory(), modelRegistry, Settings.isolated());
+	}
+
+	test("defers an extension provider's id with a colon", async () => {
+		const options = await build(["--model", "ext-gateway/auto:eea"]);
+		expect(options.modelPattern).toBe("ext-gateway/auto:eea");
+	});
+
+	test("defers a --provider id with a colon", async () => {
+		const hasProvider = modelRegistry.hasProvider.bind(modelRegistry);
+		vi.spyOn(modelRegistry, "hasProvider").mockImplementation(id => id === "proxy" || hasProvider(id));
+		const options = await build(["--provider", "proxy", "--model", "auto:eea"]);
+		expect(options.modelPattern).toBe("proxy/auto:eea");
+	});
 
 describe("print-mode suggestions for a provider-qualified miss", () => {
 	test("never lists other providers' models", async () => {

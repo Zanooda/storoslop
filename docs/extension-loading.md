@@ -2,8 +2,6 @@
 
 This document covers how the coding agent discovers and loads extension modules at startup. Scanned native/configured directories auto-discover `.ts` and `.js`; explicitly named files and installed-plugin manifest entries may also use `.mjs` and `.cjs`.
 
-It does **not** cover [`gemini-extension.json` manifest extensions](./gemini-manifest-extensions.md), which are documented separately.
-
 ## What this subsystem does
 
 Extension loading builds an ordered list of module entry files, imports the modules concurrently with Bun, then binds their factories sequentially in path order. It returns:
@@ -56,12 +54,12 @@ Hook-capability loading already applies its own hook-specific disabled ids, so t
 
 After hook discovery, `discoverAndLoadExtensions()` appends extension entry points from enabled installed plugins via `listPackageExtensionModules()`.
 
-Plugin extension entries come from package `omp.extensions` / `pi.extensions` manifests, including enabled feature entries.
+Plugin extension entries come from package `storoslop.extensions` / `pi.extensions` manifests, including enabled feature entries.
 
 Installed-plugin manifest resolution accepts explicit `.ts`, `.js`, `.mjs`, and `.cjs` files. For a manifest entry that names a directory, it recognizes `index.ts`, `index.js`, `index.mjs`, or `index.cjs`; extension-directory expansion uses the same four suffixes. This is broader than native and configured-directory auto-scanning, which remains limited to `.ts` and `.js`.
 
 Installed-plugin extension directory resolution uses the directory's own
-non-empty `omp.extensions` / `pi.extensions` manifest first, then a direct index,
+non-empty `storoslop.extensions` / `pi.extensions` manifest first, then a direct index,
 then a sorted one-level scan. That scan skips declaration files
 (`*.d.ts`, `*.d.mts`, `*.d.cts`); explicitly declared file entries are not
 suffix-filtered.
@@ -116,17 +114,22 @@ Behavior split:
 
 - SDK: when `disableExtensionDiscovery=true`, ambient extension factories are
   excluded, while `additionalExtensionPaths` are still resolved normally
-  (including package directories with `package.json#omp.extensions`).
+  (including package directories with `package.json#storoslop.extensions`).
 - CLI: `--no-extensions` follows the same explicit-only contract. Explicit
   `-e/--extension` and `--hook` paths still load, and only sibling capability
   roots from explicitly named extension packages remain eligible. Project/user
   `extensions:` settings and installed storoslop extension packages are excluded from
   that sibling surface.
+- Executable custom tool and custom command modules follow the same
+  explicit-only contract: ambient `.storoslop/tools`,
+  marketplace and installed-plugin tools are not imported, and no custom
+  command modules are loaded. Tools under explicitly named extension packages'
+  `tools/` directories still load.
 
-This flag governs extension factories and storoslop extension-package sibling roots;
-it is not a whole-process capability-isolation switch. Skills, MCP servers,
-tools, prompts, and rules owned by other discovery subsystems retain their own
-enable/disable controls.
+This flag governs extension factories, executable custom tool/command modules,
+and storoslop extension-package sibling roots; it is not a whole-process
+capability-isolation switch. Skills, MCP servers, prompts, rules, and the
+launch directory's `.env` retain their own controls.
 
 ### Exact module allowlist
 
@@ -160,26 +163,40 @@ disabledExtensions:
    - extension-module:foo
 ```
 
+A project or `--config` list adds to the global one. To turn one globally
+disabled module back on in a project, list it in `enabledExtensions`:
+
+```yaml
+enabledExtensions:
+   - extension-module:foo
+```
+
+An id in `enabledExtensions` stays enabled even when a `disabledExtensions` list
+names it. In `/extensions`, an item a project or `--config` layer pins this way
+shows why its switch is blocked.
+
 An explicitly configured file path bypasses this name filter. Explicit-only
 sessions (`--no-extensions` / `disableExtensionDiscovery`) also omit the settings
 disable list entirely.
 
 `/extensions` lists every module this filter governs — native modules, installed-plugin
-entries, and entries expanded from configured directories (under OMP Extension
+entries, and entries expanded from configured directories (under storoslop Extension
 Packages) — and toggles the same ids. Configured file paths have no row because
 the list cannot disable them.
 
 ### Live source changes
 
-In the main session, changes to `extensions` or `disabledExtensions`, and a
+In the main session, changes to `extensions`, `disabledExtensions` or `enabledExtensions`, and a
 change of the session's working directory (`/move`, resuming a session from
 another project), re-scope settings-governed sources. Sources that leave the
 discovered set are suspended: their handlers, commands, tools, renderers,
 shortcuts, flags, and file fallbacks stop participating, and subagents spawned
-afterwards no longer inherit them. Returning sources resume, and newly
-discovered sources are imported and join the live session (their `session_start`
-handlers run then). A suspended override of a built-in tool restores the native
-tool. Modules are never unloaded or re-evaluated. Governed sources include those
+afterwards no longer inherit them. In the interactive UI, their editor widgets
+are hidden and updates from suspended extensions are ignored. Returning sources
+resume with their prior widgets; newly discovered sources are imported and join
+the live session (their `session_start` handlers run then). Suspension does not
+stop extension-owned timers. A suspended override of a built-in tool restores
+the native tool. Modules are never unloaded or re-evaluated. Governed sources include those
 discovered from every directory the session was scoped to. Inline and
 caller-preloaded sources outside the governed discovery set are left alone.
 Explicit-only sessions ignore these settings and directory changes.
@@ -223,13 +240,13 @@ It is used directly as a module entry candidate. Explicit `.ts`, `.js`, `.mjs`, 
 
 Resolution order:
 
-1. `package.json` in that directory with a non-empty `omp.extensions` (or legacy `pi.extensions`) array -> use declared entries
+1. `package.json` in that directory with a non-empty `storoslop.extensions` (or legacy `pi.extensions`) array -> use declared entries
 2. `index.ts`
 3. `index.js`
 4. Otherwise scan one level for extension entries:
    - direct `*.ts` / `*.js`
    - subdir `index.ts` / `index.js`
-   - subdir `package.json` with `omp.extensions` / `pi.extensions`
+   - subdir `package.json` with `storoslop.extensions` / `pi.extensions`
 
 Rules and constraints:
 

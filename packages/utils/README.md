@@ -6,9 +6,9 @@ Shared utilities for storoslop packages. Zero ceremony, Bun-first.
 
 | Module                                                                                                             | Purpose                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `logger`                                                                                                           | Centralized logger writing to `~/.storoslop/logs/` (`bun test`: temp dir), rotating, never stdout |
-| `prompt`                                                                                                           | Handlebars-based prompt templating and formatting helpers                                    |
-| `dirs`                                                                                                             | Path helpers for storoslop config directories (`~/.storoslop`, XDG-aware on Linux)           |
+| `logger`                                                                                                           | Centralized logger writing to `~/.storoslop/logs/` (`bun test`: temp dir), rotating, never stdout  |
+| `prompt`                                                                                                           | Jinja-style prompt templating and formatting helpers                                         |
+| `dirs`                                                                                                             | Path helpers for storoslop config directories (`~/.storoslop`, XDG-aware on Linux)                       |
 | `stream`                                                                                                           | `readStream` / `readLines` helpers over `ReadableStream`                                     |
 | `ptree` / `procmgr`                                                                                                | Process trees, `ChildProcess` wrapper, process lifecycle management                          |
 | `postmortem`                                                                                                       | Cleanup callbacks on exit, signals, and fatal exceptions                                     |

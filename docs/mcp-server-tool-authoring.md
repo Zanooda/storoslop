@@ -5,12 +5,12 @@ This document explains how MCP server definitions become callable `mcp__*` tools
 ## Architecture at a glance
 
 ```text
-Config sources (.storoslop/.claude/.cursor/.vscode/mcp.json, mcp.json, etc.)
+Config sources (.storoslop/.claude/.codex/opencode.json, mcp.json, etc.)
   -> discovery providers normalize to canonical MCPServer
   -> loadAllMCPConfigs supplies scope filters and user enablement suppression
   -> capability loader dedupes by server name and equivalent connection (higher priority wins)
   -> MCPManager attaches to the MCP host for each server (auth/header/env resolved first) and lists tools
-  -> the host (omp daemon, or in-process) owns the server process or connection and shares it between sessions
+  -> the host (storoslop daemon, or in-process) owns the server process or connection and shares it between sessions
   -> manager best-effort loads resources/prompts and subscribes to resource updates when enabled
   -> MCPTool bridge exposes tools as mcp__<server>_<tool>
   -> AgentSession.refreshMCPTools replaces live MCP tools immediately
@@ -327,11 +327,11 @@ For robust MCP authoring in this codebase:
 
 ## 8) What the protocol revision of your server changes
 
-OMP probes each server once: a server that answers `server/discover` is treated as MCP 2026-07-28, anything else as handshake-era (see [`mcp-protocol-transports.md`](./mcp-protocol-transports.md)).
+storoslop probes each server once: a server that answers `server/discover` is treated as MCP 2026-07-28, anything else as handshake-era (see [`mcp-protocol-transports.md`](./mcp-protocol-transports.md)).
 
 - A 2026-07-28 server runs as **one process for all of a user's sessions** with the same configuration, is started on first use, and is stopped after `mcp.idleStopMinutes` idle. It must keep no per-connection state: return explicit handles from tools and accept them as arguments, as the specification requires. State kept in process memory is lost on an idle stop and is visible to every session sharing the process.
-- Declare honest `ttlMs` on `tools/list`, `prompts/list` and `resources/list`. OMP serves those lists from its store for that long without starting your server; `ttlMs: 0` makes every new session start it.
-- Send `notifications/tools/list_changed` on a `subscriptions/listen` stream when your tool set changes; OMP fans it out to every attached session.
+- Declare honest `ttlMs` on `tools/list`, `prompts/list` and `resources/list`. storoslop serves those lists from its store for that long without starting your server; `ttlMs: 0` makes every new session start it.
+- Send `notifications/tools/list_changed` on a `subscriptions/listen` stream when your tool set changes; storoslop fans it out to every attached session.
 - A handshake-era server gets one process per session and is never idle-stopped, so in-process state keeps working, at the cost of one process per session that calls it.
 
 ## Implementation files

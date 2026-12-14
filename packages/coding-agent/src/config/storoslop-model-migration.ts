@@ -25,7 +25,12 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { YAML } from "bun";
-import { STOROSLOP_BASE_URL, STOROSLOP_PROVIDER } from "./storoslop-provider";
+
+// Auth policy lives in `packages/catalog/src/compat/rules/auth/storoslop.kdl`
+// and the provider wire contract in `rules/providers/storoslop.kdl`; these
+// constants mirror that fork-private gateway for stale config migration.
+const STOROSLOP_PROVIDER = "storoslop";
+const STOROSLOP_BASE_URL = "http://slop.storo.cloud:4000/v1";
 
 const RETIRED_STOROSLOP_MODEL_IDS: Record<string, true> = {
 	"deepseek-v4-flash": true,

@@ -1,36 +1,16 @@
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { logger } from "@oh-my-pi/pi-utils";
 
-/**
- * Regression: `setTransports({ file: false, console: false })` left the shared
- * winston singleton with zero transports but not marked `silent`, so the next
- * emit hit winston's internal guard and `console.error`'d
- * "[winston] Attempt to write logs with no transports, which can increase
- * memory usage: …". Because the logger is a process-wide singleton, a single
- * test file that disabled transports poisoned every later file's log emits with
- * that warning. Disabling all transports must instead be a clean no-op.
- */
+// Regression: `setTransports({ file: false, console: false })` left the shared singleton with zero transports but not
+// silent, so every later emit — in any later test file of the process — `console.error`'d "[winston] Attempt to write
+// logs with no transports…". Disabling all transports must be a clean no-op.
 
-let tempDir: string;
-let prevAgentDir: string | undefined;
-
-beforeAll(() => {
-	tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-logger-no-transports-"));
-	prevAgentDir = process.env.OMP_AGENT_DIR;
-	process.env.OMP_AGENT_DIR = tempDir;
-});
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-logger-no-transports-"));
 
 afterAll(() => {
-	if (prevAgentDir === undefined) {
-		delete process.env.OMP_AGENT_DIR;
-	} else {
-		process.env.OMP_AGENT_DIR = prevAgentDir;
-	}
-	// Detach the file transport before deleting tempDir so no live handle points
-	// at a removed dir. With the silent fix this is a harmless no-op, not a leak.
 	logger.setTransports({ file: false, console: false });
 	fs.rmSync(tempDir, { force: true, recursive: true });
 });
