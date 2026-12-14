@@ -425,10 +425,7 @@ async function emptiedFrames(page: Page): Promise<number> {
 describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("keeps another connection's cross-site frame alive when a page disables auto-attach", async () => {
-		const fixture = await launchRelayFixture();
-		let first: Browser | undefined;
-		let second: Browser | undefined;
-		try {
+		await withRelay(async ({ fixture }) => {
 			const source = await fixture.browser.newPage();
 			await source.goto(`${fixture.origin}/framed`);
 			const first = await puppeteer.connect({ browserURL: fixture.cdpUrl });
@@ -460,18 +457,16 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("opens default relay tabs in the background and closes them, leaving borrowed pages open", async () => {
-		const fixture = await launchRelayFixture();
-		const human = await fixture.browser.newPage();
-		const humanUrl = `${fixture.origin}/human`;
-		await human.goto(humanUrl);
-		await human.bringToFront();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		const names = [`relay-first-${process.pid}`, `relay-second-${process.pid}`, `relay-borrowed-${process.pid}`];
-		try {
-			const first = await acquireTab(names[0]!, relay, {
-				url: `${fixture.origin}/first`,
-				timeoutMs: 15_000,
-			});
+		await withRelay(async ({ fixture, open, chromeTab }) => {
+			const human = await fixture.browser.newPage();
+			const humanUrl = `${fixture.origin}/human`;
+			await human.goto(humanUrl);
+			await human.bringToFront();
+			const activeUrl = () =>
+				fixture.inExtension(
+					"chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(tabs => tabs[0]?.url)",
+				);
+			const first = await open("first", { url: "/first" });
 			// An open that adopted the selected tab would have navigated it to the `url`.
 			expect(human.url()).toBe(humanUrl);
 			const second = await open("second", { url: "/second" });
@@ -543,14 +538,8 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("closes an owned tab Chrome refuses to close at first", async () => {
-		const fixture = await launchRelayFixture();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		const name = `relay-refused-close-${process.pid}`;
-		try {
-			const { tab } = await acquireTab(name, relay, {
-				url: `${fixture.origin}/first`,
-				timeoutMs: 15_000,
-			});
+		await withRelay(async ({ fixture, open, chromeTab }) => {
+			const { tab, name } = await open("refused-close", { url: "/first" });
 			// A release sends two closes (the worker's, then the supervisor's by id); Chrome refuses the first two tries.
 			await fixture.inExtension('chrome.runtime.sendMessage({ op: "refuseRemoves", count: 2 })');
 			await releaseTab(name);
@@ -561,22 +550,10 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("leaves a persist tab open in the user's browser when its session ends and closes the others", async () => {
-		const fixture = await launchRelayFixture();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		const owner = `relay-session-${process.pid}`;
-		const names = [`relay-persist-${process.pid}`, `relay-plain-${process.pid}`];
-		try {
-			const kept = await acquireTab(names[0]!, relay, {
-				url: `${fixture.origin}/first`,
-				timeoutMs: 15_000,
-				ownerSessionId: owner,
-				persist: true,
-			});
-			const closed = await acquireTab(names[1]!, relay, {
-				url: `${fixture.origin}/second`,
-				timeoutMs: 15_000,
-				ownerSessionId: owner,
-			});
+		await withRelay(async ({ fixture, open, chromeTab }) => {
+			const owner = `relay-session-${process.pid}`;
+			const kept = await open("persist", { url: "/first", ownerSessionId: owner, persist: true });
+			const closed = await open("plain", { url: "/second", ownerSessionId: owner });
 			// What session dispose runs.
 			expect(await releaseTabsForOwner(owner, { kill: true })).toBe(2);
 			const keptTabId = chromeTabId(kept.tab.targetId);
@@ -590,17 +567,9 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("closes a persist tab whose close joins its session's end", async () => {
-		const fixture = await launchRelayFixture();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		const owner = `relay-joined-session-${process.pid}`;
-		const name = `relay-joined-close-${process.pid}`;
-		try {
-			const { tab } = await acquireTab(name, relay, {
-				url: `${fixture.origin}/first`,
-				timeoutMs: 15_000,
-				ownerSessionId: owner,
-				persist: true,
-			});
+		await withRelay(async ({ open, chromeTab }) => {
+			const owner = `relay-joined-session-${process.pid}`;
+			const { tab, name } = await open("joined-close", { url: "/first", ownerSessionId: owner, persist: true });
 			const ending = releaseTabsForOwner(owner, { kill: true });
 			expect(await releaseTab(name)).toBe(true);
 			await ending;
@@ -610,20 +579,13 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("closes a persist tab when its close joins after the keep decision and browser disconnect", async () => {
-		const fixture = await launchRelayFixture();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		if (!("browser" in relay)) throw new Error("Expected relay Chromium");
-		const owner = `relay-late-session-${process.pid}`;
-		const name = `relay-late-close-${process.pid}`;
-		const disconnect = relay.browser.disconnect.bind(relay.browser);
-		let closing: Promise<boolean> | undefined;
-		try {
-			const { tab } = await acquireTab(name, relay, {
-				url: `${fixture.origin}/first`,
-				timeoutMs: 15_000,
-				ownerSessionId: owner,
-				persist: true,
-			});
+		await withRelay(async ({ connect, open, chromeTab }) => {
+			const relay = await connect();
+			if (!("browser" in relay)) throw new Error("Expected relay Chromium");
+			const owner = `relay-late-session-${process.pid}`;
+			const { tab, name } = await open("late-close", { url: "/first", ownerSessionId: owner, persist: true });
+			const disconnect = relay.browser.disconnect.bind(relay.browser);
+			let closing: Promise<boolean> | undefined;
 			// releaseBrowser disconnects only after the supervisor has decided to keep the page.
 			relay.browser.disconnect = () => {
 				const disconnected = disconnect();
@@ -694,7 +656,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
 	it.skip("says once what it hid when a submit opens a password manager's save card", async () => {
-		const vaultDir = await writeStandInVault(
+		const { vaultDir, vaultId } = await writeStandInVault(
 			`document.addEventListener("submit", () => {
 	const card = document.createElement("vault-notification");
 	const frame = document.createElement("iframe");
@@ -816,22 +778,21 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 	}
 
 	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
-	it.skip("reports a relay tab's downloads, from its page and a cross-site frame, at the path Chrome saved them to", async () => {
-		const fixture = await launchRelayFixture();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		const name = `relay-download-${process.pid}`;
-		try {
-			await acquireTab(name, relay, {
-				url: `${fixture.origin}/download`,
-				timeoutMs: 15_000,
-			});
-			// Clicked before any wait: the tab tracks downloads from the moment it opens.
-			await runInTab(name, {
-				code: "await tab.click('#report');",
-				timeoutMs: 20_000,
-				session,
-			});
-			const download = await waitForDownload(name);
+	it.skip("reports a relay tab's downloads at the path Chrome saved them to, each its own file even when a later one finishes first", async () => {
+		await withRelay(async ({ fixture, open }) => {
+			const { name } = await open("download", { url: "/download" });
+			const waitForDownload = async () =>
+				(await run(name, "return await tab.waitForDownload({ timeout: 10000 });", 20_000))
+					.returnValue as BrowserDownload;
+			// Clicked before any wait: the tab tracks downloads from the moment it opens. The download finishes before
+			// the wait starts, the way it does on a fast machine.
+			await run(name, "await tab.click('#report');", 20_000);
+			const finishedBy = Date.now() + 10_000;
+			while (((await run(name, "return (await tab.downloads()).length;")).returnValue as number) === 0) {
+				if (Date.now() > finishedBy) throw new Error("the download did not finish");
+				await Bun.sleep(20);
+			}
+			const download = await waitForDownload();
 			expect(download).toEqual({
 				path: path.join(fixture.downloads, "report.csv"),
 				suggestedFilename: "report.csv",
@@ -859,34 +820,15 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 			const framed = await waitForDownload();
 			expect(framed.url).toBe(`http://localhost:${new URL(fixture.origin).port}/report.csv`);
 			expect(framed.path).toBe(path.join(fixture.downloads, "report (1).csv"));
-			const listed = await runInTab(name, {
-				code: "return await tab.downloads();",
-				timeoutMs: 10_000,
-				session,
-			});
-			expect(listed.returnValue).toEqual([download, framed]);
-		} finally {
-			await releaseTab(name).catch(() => undefined);
-			await releaseBrowser(relay, { kill: false });
-			await fixture.close();
-		}
-	}, 60_000);
+			expect((await run(name, "return await tab.downloads();")).returnValue).toEqual([download, framed]);
 
-	// Fork: every case fails on upstream c61a4881a5 (the extension bundle has no options.html).
-	it.skip("reports each relay download's own file when a later download of the same URL finishes first", async () => {
-		const fixture = await launchRelayFixture();
-		const relay = await acquireBrowser({ kind: "relay", cdpUrl: fixture.cdpUrl }, { cwd: process.cwd() });
-		const name = `relay-download-held-${process.pid}`;
-		try {
-			await acquireTab(name, relay, {
-				url: `${fixture.origin}/download`,
-				timeoutMs: 15_000,
-			});
-			await runInTab(name, {
-				code: "await tab.click('#held');",
-				timeoutMs: 20_000,
-				session,
-			});
+			// Two downloads of one URL: Chrome names the first `held.csv` and the second `held (1).csv`; the second
+			// finishes first.
+			await run(
+				name,
+				`await tab.goto(${JSON.stringify(`${fixture.origin}/download`)}); await tab.click('#held');`,
+				20_000,
+			);
 			const first = await fixture.heldDownload(0);
 			await run(name, "await tab.click('#held');", 20_000);
 			const second = await fixture.heldDownload(1);

@@ -58,6 +58,9 @@ function spawnChild(temp: TempDir, args: string[], timeout = 20_000) {
 			CI: "true",
 			PI_NO_TITLE: "1",
 			PI_TEST_RUNTIME: "1",
+			// Child processes do not inherit the bun-test preload; opt into the
+			// upstream chat-provider surface this suite's fixtures assume.
+			PI_TEST_UNRESTRICTED_CHAT: "1",
 		},
 		stdin: "pipe",
 		stdout: "pipe",
@@ -418,45 +421,32 @@ export default function(pi) {
 				"anthropic",
 				"--model",
 				"claude-sonnet-4-5",
-			],
-			{
-				cwd: temp.path(),
-				env: {
-					PATH: Bun.env.PATH,
-					HOME: temp.join("home"),
-					PI_CODING_AGENT_DIR: temp.join("agent"),
-					XDG_CONFIG_HOME: temp.join("config"),
-					XDG_DATA_HOME: temp.join("data"),
-					XDG_CACHE_HOME: temp.join("cache"),
-					CI: "true",
-					PI_NO_TITLE: "1",
-					// Child processes do not inherit the bun-test preload; opt into the
-					// upstream chat-provider surface this suite's fixtures assume.
-					PI_TEST_UNRESTRICTED_CHAT: "1",
-				},
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "pipe",
-				timeout: 20_000,
-			},
-		);
-		const stdout = new Response(child.stdout).body;
-		if (!stdout) throw new Error("RPC login fixture did not expose stdout");
-		const stderr = new Response(child.stderr).text();
-		const inputTitles: string[] = [];
-		let secretResponse: unknown;
-		let ordinaryResponse: unknown;
-		let loggedInProvidersResponse: unknown;
-		let noProviderResponse: unknown;
-		let accountsResponse: unknown;
-		let logoutResponse: unknown;
-		let staleLogoutResponse: unknown;
-		let providersResponse: unknown;
-		let loggedOutCredentialId: unknown;
-		const send = async (frame: object) => {
-			child.stdin.write(`${JSON.stringify(frame)}\n`);
-			await child.stdin.flush();
-		};
+				"--no-session",
+				"--no-tools",
+				"--no-extensions",
+				"--no-skills",
+				"--no-rules",
+			]);
+			const uiMethods: string[] = [];
+			const rpc = rpcClient(child, frame => {
+				if (frame.method !== "input" && frame.method !== "open_url") return undefined;
+				uiMethods.push(frame.method);
+				if (frame.method === "input") return uiMethods.length === 1 ? { value: "yes" } : { cancelled: true };
+				return undefined;
+			});
+			try {
+				expect(await rpc.request({ type: "login", providerId: "antigravity-cli", id: "login" })).toMatchObject({
+					command: "login",
+					success: false,
+					error: expect.stringMatching(/requires secret input.*Use the terminal UI to log in/),
+				});
+				expect(uiMethods).toEqual(["input", "open_url"]);
+			} finally {
+				await rpc.close();
+			}
+		},
+		30_000,
+	);
 
 	it("submits the ask tool's whole form without opt-in, independently of extension ask dialogs", async () => {
 		await using temp = await TempDir.create("rpc-ask-dialog-");

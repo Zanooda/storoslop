@@ -22,7 +22,7 @@ const LEGACY_EXTENSION_HELLO = {
 const EXTENSION_HELLO = { ...LEGACY_EXTENSION_HELLO, discardedTabsProtocol: 1 };
 const protocol = String(DISCARDED_TABS_PROTOCOL_VERSION);
 const compatible = {
-	ompRelayVersion: "18.5.1",
+	ompRelayVersion: "0.9.0",
 	ompRelayDiscardedTabsProtocol: protocol,
 	ompExtensionDiscardedTabsProtocol: protocol,
 };
@@ -131,6 +131,9 @@ describe("waitForRelayExtension", () => {
 			});
 			expect(await waitForRelayExtension(`http://127.0.0.1:${fake.port}`)).toBe(outcome);
 		},
+	);
+
+	it.each([
 		{ label: "compatible without client metadata", body: compatible, outcome: "ready" },
 		{ label: "idle older version", body: { ...compatible, ompRelayCdpClients: 0 }, outcome: "idle-older-relay" },
 		{ label: "busy older version", body: { ...compatible, ompRelayCdpClients: 1 }, outcome: "ready" },

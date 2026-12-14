@@ -350,20 +350,20 @@ describe("Hindsight memory tools", () => {
 			[{ content: "zsh everywhere", tags: undefined }],
 		]);
 
-		expect(retainBatchSpy).toHaveBeenCalledTimes(2);
-		const requests = retainBatchSpy.mock.calls.map(([, items]) =>
-			items.map(item => ({ content: item.content, tags: item.tags })),
-		);
-		// Queue order inside a request is incidental; compare each request as a set.
-		const normalize = (request: { content: string; tags?: string[] }[]) =>
-			[...request].sort((a, b) => a.content.localeCompare(b.content));
-		expect(requests.map(normalize)).toEqual(
+		spy.mockClear();
+		const learn = LearnTool.createIf(hindsightSession(HINDSIGHT_LEARN))!;
+		await learn.execute("learn-project", { memory: "pi pins bun 1.3" });
+		await learn.execute("learn-global", { memory: "Use isolated temp dirs.", scope: "global" });
+		await state.retainQueue.enqueue("call-direct", [{ content: "direct caller fact", context: "direct context" }]);
+		await state.flushRetainQueue();
+
+		const retained = requests().flat();
+		expect(retained).toHaveLength(3);
+		expect(retained).toEqual(
 			expect.arrayContaining([
-				normalize([
-					{ content: "pi uses tabs", tags: ["project:pi"] },
-					{ content: "pi builds with bun", tags: ["project:pi"] },
-				]),
-				normalize([{ content: "the user prefers zsh across projects", tags: undefined }]),
+				{ content: "pi pins bun 1.3", tags: ["project:pi"] },
+				{ content: "Use isolated temp dirs.", tags: undefined },
+				{ content: "direct caller fact", tags: ["project:pi"] },
 			]),
 		);
 	});
@@ -389,24 +389,6 @@ describe("Hindsight memory tools", () => {
 		).toEqual([
 			{ content: "explicitly global fact", tags: undefined },
 			{ content: "shared fact", tags: undefined },
-		]);
-	});
-
-	it("retains items enqueued without a scope as project-scoped", async () => {
-		const settings = Settings.isolated({ "memory.backend": "hindsight" });
-		const client = new HindsightApi({ baseUrl: "http://localhost:8888" });
-		const retainBatchSpy = vi.spyOn(HindsightApi.prototype, "retainBatch").mockResolvedValue({} as never);
-		vi.spyOn(HindsightApi.prototype, "createBank").mockResolvedValue({} as never);
-		registerState(client, settings, { retainTags: ["project:pi"], config: { scoping: "per-project-tagged" } });
-
-		await retain(hindsightSession(), [{ content: "shared fact" }, { content: "global fact", scope: "global" }]);
-		await state.flushRetainQueue();
-
-		expect(requests()).toEqual([
-			[
-				{ content: "shared fact", tags: undefined },
-				{ content: "global fact", tags: undefined },
-			],
 		]);
 	});
 

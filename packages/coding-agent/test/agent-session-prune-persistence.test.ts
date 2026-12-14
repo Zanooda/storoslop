@@ -1,18 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi, afterAll, beforeAll } from "bun:test";
-import * as path from "node:path";
-import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { USELESS_NOTICE } from "@oh-my-pi/pi-agent-core/compaction/pruning";
 import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { AdvisorOutputQuarantinedError, AdvisorRuntime } from "@oh-my-pi/pi-coding-agent/advisor/runtime";
 import {
-	ModelRegistry,
 	allowUnrestrictedChatProvidersForTest,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -33,36 +29,17 @@ const assistantMessage = (content: AssistantMessage["content"]): AssistantMessag
 });
 const say = (text: string) => assistantMessage([{ type: "text", text }]);
 
-/**
- * Regression: the per-turn supersede/useless prune pass rewrote the LIVE agent
- * context but never persisted the rewrite, so the session file kept the
- * original (un-pruned) history. Anything that rebuilds from the file — `/tan`
- * and `/fork` clones, session resume — then produced a divergent, larger
- * prefix and cold-missed the provider prompt cache the parent had populated.
- *
- * Contract: after the prune fires, rebuilding the session from disk yields the
- * same message content as the live agent state.
- */
-describe("AgentSession per-turn prune persistence", () => {
-	beforeAll(allowUnrestrictedChatProvidersForTest);
-	afterAll(resetChatProviderRestrictionForTest);
-	let tempDir: TempDir;
-	let session: AgentSession;
-	let sessionManager: SessionManager;
-	let authStorage: AuthStorage;
+function toolResult(toolCallId: string, toolName: string, text: string, useless = false): ToolResultMessage {
+	const content = [{ type: "text" as const, text }];
+	return { role: "toolResult", toolCallId, toolName, content, isError: false, useless, timestamp: Date.now() };
+}
 
 const grepCall = (id: string, pattern: string) =>
 	assistantMessage([{ type: "toolCall", id, name: "grep", arguments: { pattern } }]);
 
-	beforeEach(async () => {
-		tempDir = TempDir.createSync("@pi-prune-persistence-");
-		authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
-		authStorage.keys.setRuntime("anthropic", "test-key");
-		// Fork: `getAvailable()` surfaces only storoslop models; the advisor role
-		// must resolve against the fork provider for its runtime to start.
-		authStorage.keys.setRuntime("storoslop", "test-key");
-		const modelRegistry = new ModelRegistry(authStorage);
-		sessionManager = SessionManager.create(tempDir.path(), tempDir.path());
+/** A prune-elided copy of a tool result, as the rebuild produces it. */
+const pruned = (message: AgentMessage) =>
+	({ ...message, content: [{ type: "text", text: USELESS_NOTICE }], prunedAt: Date.now() }) as AgentMessage;
 
 function resultText(messages: AgentMessage[]): string | undefined {
 	const message = messages.find(candidate => candidate.role === "toolResult" && candidate.toolCallId === BIG_CALL_ID);
@@ -128,6 +105,9 @@ function runtimeOver(snapshotMessages: () => AgentMessage[], prompt = async (_in
 }
 
 describe("AgentSession per-turn prune persistence", () => {
+	beforeAll(allowUnrestrictedChatProvidersForTest);
+	afterAll(resetChatProviderRestrictionForTest);
+
 	it("persists the pruned rewrite so a from-disk rebuild matches the live context", async () => {
 		const { session, sessionManager } = setup();
 		await commitTurn(session);
@@ -184,75 +164,17 @@ describe("AgentSession per-turn prune persistence", () => {
 	/** Advisor enabled; `reviewedTurn` runs a real primary turn (advisor delta + prune pass). */
 	function advisorSetup() {
 		const harness = setup();
-		harness.session.settings.setModelRole("advisor", "anthropic/claude-sonnet-4-5");
+		harness.session.settings.setModelRole("advisor", "storoslop/deepseek-v4.1-flash");
 		expect(harness.session.setAdvisorEnabled(true)).toBe(true);
 		const reviewedTurn = async (text: string) => {
 			await harness.session.agent.prompt(text);
 			await harness.session.waitForIdle();
 			expect(await harness.session.waitForAdvisorCatchup(2_000)).toBe(true);
 		};
-
-		function assistant(content: Array<Record<string, unknown>>): AgentMessage {
-			return {
-				role: "assistant",
-				content,
-				api: "anthropic-messages",
-				provider: "anthropic",
-				model: "claude-sonnet-4-5",
-				stopReason: content.some(block => block.type === "toolCall") ? "toolUse" : "stop",
-				usage,
-				timestamp: Date.now(),
-			} as unknown as AgentMessage;
-		}
-
-		function toolResult(toolCallId: string, toolName: string, text: string, useless = false): AgentMessage {
-			return {
-				role: "toolResult",
-				toolCallId,
-				toolName,
-				content: [{ type: "text", text }],
-				isError: false,
-				useless,
-				timestamp: Date.now(),
-			} as unknown as AgentMessage;
-		}
-
-		/** Commits a turn outside the agent loop (no advisor review); its agent end runs the prune pass. */
-		async function commitUnreviewedTurn(messages: AgentMessage[]): Promise<void> {
-			for (const message of messages) session.agent.emitExternalEvent({ type: "message_end", message });
-			session.agent.emitExternalEvent({ type: "agent_end", messages });
-			await session.waitForIdle();
-		}
-
-		/** A real primary turn: its turn end renders the next advisor delta, its agent end runs the prune pass. */
-		async function reviewedTurn(text: string): Promise<void> {
-			await session.agent.prompt(text);
-			await session.waitForIdle();
-			expect(await session.waitForAdvisorCatchup(2_000)).toBe(true);
-		}
-
-		function enableAdvisor(): void {
-			session.settings.setModelRole("advisor", "storoslop/deepseek-v4.1-flash");
-			expect(session.setAdvisorEnabled(true)).toBe(true);
-		}
-
-		async function withPrefixResetCount(run: () => Promise<void>): Promise<number> {
-			const debug = vi.spyOn(logger, "debug");
-			try {
-				await run();
-				return debug.mock.calls.filter(
-					([message, details]) =>
-						message === "advisor context reset" &&
-						(details as { reason?: string } | undefined)?.reason === "delivered-prefix-changed",
-				).length;
-			} finally {
-				debug.mockRestore();
-			}
-		}
-
-		/** The advisor kept its own history and was not re-sent the transcript it never needed. */
-		function expectLastReviewIncremental(): void {
-			const request = JSON.stringify(advisorRequests.at(-1)?.messages);
+		/** The advisor kept its own history and was not re-sent (or re-primed with) the transcript. */
+		const expectIncrementalReview = async (text: string) => {
+			expect(await prefixResets(() => reviewedTurn(text))).toBe(0);
+			const request = JSON.stringify(harness.advisorModel.calls.at(-1)?.context.messages);
 			expect(request).toContain(ADVISOR_REPLY);
 			expect(request).not.toContain(FIRST_PROMPT);
 		};

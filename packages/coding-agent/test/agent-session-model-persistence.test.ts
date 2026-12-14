@@ -150,27 +150,6 @@ describe("AgentSession model persistence", () => {
 		await Bun.write(file, `${lines.map(line => JSON.stringify(line)).join("\n")}\n`);
 		return file;
 	}
-	async function createSession(options?: {
-		initialModel?: Model<Api>;
-		selectInitialModel?: (availableModels: Model<Api>[]) => Model<Api>;
-		modelRoles?: Record<string, string>;
-		persist?: boolean;
-	}): Promise<{ modelRegistry: ModelRegistry; settings: Settings; session: AgentSession }> {
-		const modelRegistry = sharedModelRegistry;
-		const model =
-			options?.initialModel ??
-			options?.selectInitialModel?.(modelRegistry.getAvailable()) ??
-			getSlopModelOrThrow("slop-v3");
-		const agent = new Agent({
-			initialState: {
-				model,
-				systemPrompt: ["Test"],
-				tools: [],
-				messages: [],
-				thinkingLevel: Effort.Medium,
-			},
-		});
-
 	const writeRoleModelSession = (defaultValue: string, lastValue: string, lastRole = "smol") =>
 		writeSessionFile(
 			{ type: "model_change", model: defaultValue, role: "default" },
@@ -180,17 +159,22 @@ describe("AgentSession model persistence", () => {
 	function createSession(
 		options: {
 			initialModel?: Model<Api>;
+			selectInitialModel?: (availableModels: Model<Api>[]) => Model<Api>;
 			modelRoles?: Record<string, string>;
 			persist?: boolean;
 			modelRegistry?: ModelRegistry;
 		} = {},
 	) {
 		const modelRegistry = options.modelRegistry ?? sharedModelRegistry;
+		const model =
+			options.initialModel ??
+			options.selectInitialModel?.(modelRegistry.getAvailable()) ??
+			getSlopModelOrThrow("slop-v3");
 		const settings = settingsWith(options.modelRoles);
 		const created = new AgentSession({
 			agent: new Agent({
 				initialState: {
-					model: options.initialModel ?? sonnet45,
+					model,
 					systemPrompt: ["Test"],
 					tools: [],
 					messages: [],
@@ -227,6 +211,17 @@ describe("AgentSession model persistence", () => {
 		session = result.session;
 		return result.session;
 	}
+
+	const resumeFile = async (file: string, settings?: Settings) =>
+		sdkSession(await SessionManager.open(file, path.join(tempDir.path(), "startup")), settings);
+
+	async function createStartupResumeSession(
+		targetSessionFile: string,
+		settings: Settings = Settings.isolated(),
+	): Promise<AgentSession> {
+		const sessionManager = await SessionManager.open(targetSessionFile, path.join(tempDir.path(), "startup"));
+		return sdkSession(sessionManager, settings);
+	}
 	it("switches the active model without persisting by default", async () => {
 		const defaultModel = getSlopModelOrThrow("slop-v3");
 		const nextModel = getSlopModelOrThrow("slop-v3-flash");
@@ -241,12 +236,11 @@ describe("AgentSession model persistence", () => {
 			if (event.type === "model_changed") modelChangedCount++;
 		});
 
-	const resumeFile = async (file: string, settings?: Settings) =>
-		sdkSession(await SessionManager.open(file, path.join(tempDir.path(), "startup")), settings);
+		await created.session.setModel(nextModel);
 
-	it("switches the active model without persisting unless requested, announcing only real changes", async () => {
-		const created = createSession({ modelRoles: { default: S45 } });
-		const changed = countModelChanged(created.session);
+		expect(created.session.model?.id).toBe(nextModel.id);
+		expect(created.settings.getModelRole("default")).toBe(defaultRoleValue);
+		expect(modelChangedCount).toBe(1);
 
 		await created.session.setModel(nextModel);
 		expect(modelChangedCount).toBe(1);
@@ -279,11 +273,11 @@ describe("AgentSession model persistence", () => {
 		const targetWindow = nextModel.contextWindow ?? 0;
 		expect(targetWindow).toBeGreaterThan(0);
 
-		expect(created.session.model?.id).toBe(sonnet46.id);
-		expect(created.settings.getModelRole("default")).toBe(S45);
-		expect(changed.count).toBe(1);
-		expect(await created.session.setModel(sonnet46, "default", { persist: true })).toEqual({ switched: true });
-		expect(created.settings.getModelRole("default")).toBe(S46);
+		const result = await created.session.setModel(nextModel, "default", { persist: true });
+
+		expect(result).toEqual({ switched: true });
+		expect(created.session.model?.id).toBe(nextModel.id);
+		expect(created.settings.getModelRole("default")).toBe(modelValue(nextModel));
 	});
 
 	it("cycles role models without rewriting configured roles", async () => {
@@ -323,9 +317,14 @@ describe("AgentSession model persistence", () => {
 			},
 		});
 
-		await created.session.setModel(routed);
+		const forward = await created.session.cycleRoleModels(["default", "slow"], "forward");
+		const backward = await created.session.cycleRoleModels(["default", "slow"], "backward");
 
-		expect(changedModels).toEqual([routed]);
+		expect(forward?.role).toBe("slow");
+		expect(backward?.role).toBe("default");
+		expect(created.session.model?.id).toBe(defaultModel.id);
+		expect(created.settings.getModelRole("default")).toBe(defaultRoleValue);
+		expect(created.settings.getModelRole("slow")).toBe(slowRoleValue);
 	});
 
 	it("cycles available models without persisting the default role", async () => {
@@ -348,9 +347,16 @@ describe("AgentSession model persistence", () => {
 		const defaultRoleValue = modelValue(defaultModel);
 		const smolRoleValue = modelValue(smolModel);
 
-		await created.session.cycleModel();
+		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, smolRoleValue);
 
-		expect(created.session.model?.id).toBe(glm.id);
+		const created = await createSession({
+			initialModel: defaultModel,
+			modelRoles: { default: defaultRoleValue, smol: smolRoleValue },
+			persist: true,
+		});
+
+		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
+		expect(created.session.model?.id).toBe(smolModel.id);
 	});
 
 	it("restores the last active role model during startup resume", async () => {
@@ -359,6 +365,11 @@ describe("AgentSession model persistence", () => {
 		const defaultRoleValue = modelValue(defaultModel);
 		const smolRoleValue = modelValue(smolModel);
 		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, smolRoleValue);
+
+		const result = await createStartupResumeSession(targetSessionFile);
+
+		expect(result.session.model?.id).toBe(smolModel.id);
+	});
 
 	it.each([
 		["models", { default: S45, smol: `${S46}:high` }, sonnet45, [S46, S45]],
@@ -415,18 +426,9 @@ describe("AgentSession model persistence", () => {
 			modelRoles: { default: defaultRoleValue },
 			persist: true,
 		});
-		const refreshed = { ...glm, contextWindow: Math.floor(glm.contextWindow! / 2) };
-		using _ = spyOn(created.modelRegistry, "getAvailable").mockReturnValue([refreshed]);
-		const order = ["slow", "default"];
-		const cycle = created.session.getRoleModelCycle(order);
-		expect(cycle?.models.map(entry => [entry.role, routing(entry.model)])).toEqual([
-			["slow", GLM],
-			["default", selector],
-		]);
-		expect(cycle?.models[1]?.model.contextWindow).toBe(refreshed.contextWindow);
 
-		expect((await created.session.cycleRoleModels(order))?.role).toBe("slow");
-		expect(routing(created.session.model!)).toBe(GLM);
+		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
+		expect(created.session.model?.id).toBe(defaultModel.id);
 	});
 
 	it("restores the saved default model when switch-session last role is fallback", async () => {
@@ -444,10 +446,10 @@ describe("AgentSession model persistence", () => {
 			modelRoles: { default: defaultRoleValue },
 			persist: true,
 		});
-		const created = createSession({ initialModel: { ...logical, id: "kimi-k2-thinking" } });
-		using _ = spyOn(created.modelRegistry, "getAvailable").mockReturnValue([logical]);
 
-		const cycle = created.session.getRoleModelCycle(["default"]);
+		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
+		expect(created.session.model?.id).toBe(defaultModel.id);
+	});
 
 	it("falls back to the saved default model when startup role restore is unavailable", async () => {
 		const defaultModel = getSlopModelOrThrow("slop-v3");
@@ -456,6 +458,11 @@ describe("AgentSession model persistence", () => {
 		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, "storoslop/not-loaded-anymore");
 		const settings = Settings.isolated();
 		settings.setModelRole("default", modelValue(settingsFallbackModel));
+
+		const result = await createStartupResumeSession(targetSessionFile, settings);
+
+		expect(result.session.model?.id).toBe(defaultModel.id);
+	});
 
 	it("omits the implicit default role when the active provider is no longer available", () => {
 		const created = createSession({ modelRoles: { slow: GLM } });
@@ -479,8 +486,7 @@ describe("AgentSession model persistence", () => {
 
 		const result = await createStartupResumeSession(targetSessionFile, settings);
 
-			expect(routing(session!.model!)).toBe(expected);
-		});
+		expect(result.session.model?.id).toBe(defaultModel.id);
 	});
 
 	it("restores a temporary model when switching sessions", async () => {
@@ -489,14 +495,14 @@ describe("AgentSession model persistence", () => {
 		const defaultRoleValue = modelValue(defaultModel);
 		const targetSessionFile = await writeRoleModelSession(defaultRoleValue, modelValue(temporaryModel), "temporary");
 
-		await expect(created.session.switchSession(targetSessionFile, { model: routeB })).resolves.toBe(true);
-		expect(routing(created.session.model!)).toBe(routing(routeB));
-		expect(modelChanges(created.session).at(-1)).toMatchObject({ model: routing(routeB) });
+		const created = await createSession({
+			initialModel: defaultModel,
+			modelRoles: { default: defaultRoleValue },
+			persist: true,
+		});
 
-		await created.session.newSession();
-		await created.session.setModel(routeA);
 		await expect(created.session.switchSession(targetSessionFile)).resolves.toBe(true);
-		expect(routing(created.session.model!)).toBe(routing(routeB));
+		expect(created.session.model?.id).toBe(temporaryModel.id);
 	});
 
 	it("restores a temporary model during startup resume", async () => {
@@ -509,8 +515,7 @@ describe("AgentSession model persistence", () => {
 
 		const result = await createStartupResumeSession(targetSessionFile, settings);
 
-		expect(changes).toEqual([selectorB, selectorA]);
-		expect(routing(created.session.model!)).toBe(selectorA);
+		expect(result.session.model?.id).toBe(temporaryModel.id);
 	});
 
 	it("activates auto thinking on startup resume when modelRoles.default carries an explicit :auto suffix", async () => {
@@ -520,9 +525,13 @@ describe("AgentSession model persistence", () => {
 			modelValue(defaultModel),
 			"default",
 		);
+		const settings = Settings.isolated();
+		settings.setModelRole("default", `${modelValue(defaultModel)}:auto`);
 
-		expect(resumed.model?.id).toBe(sonnet45.id);
-		expect(resumed.configuredThinkingLevel()).toBe(AUTO_THINKING);
+		const result = await createStartupResumeSession(targetSessionFile, settings);
+
+		expect(result.session.model?.id).toBe(defaultModel.id);
+		expect(result.session.configuredThinkingLevel()).toBe(AUTO_THINKING);
 	});
 
 	it("keeps DEFAULT-role auto thinking on a fresh session when the model declares defaultLevel (#16370)", async () => {
@@ -554,83 +563,8 @@ describe("AgentSession model persistence", () => {
 				content: [{ type: "toolCall", id: "call_read", name: "read", arguments: { path: "state.txt" } }],
 				stopReason: "toolUse",
 			},
-			stopReason: "toolUse",
-			timestamp: Date.now(),
-		};
-		sessionManager.appendMessage({ role: "user", content: "inspect state", timestamp: Date.now() });
-		sessionManager.appendMessage(interruptedAssistant);
-		sessionManager.appendMessage({
-			role: "toolResult",
-			toolCallId: "call_read",
-			toolName: "read",
-			content: [{ type: "text", text: "preserved partial result" }],
-			isError: false,
-			timestamp: Date.now(),
-		});
-		sessionManager.appendCustomEntry("session_exit", {
-			reason: "exit",
-			kind: "process_exit",
-			recordedAt: "2026-07-11T02:20:08.800Z",
-		});
-		await sessionManager.flush();
-		const sessionFile = sessionManager.getSessionFile();
-		if (!sessionFile) throw new Error("Expected interrupted session file");
-
-		const result = await createStartupResumeSession(sessionFile);
-		const messages = result.session.sessionManager.buildSessionContext({ transcript: true }).messages;
-		expect(messages.at(-1)).toMatchObject({
-			role: "assistant",
-			content: [],
-			stopReason: "aborted",
-			errorMessage: "Previous storoslop process exited before completing the turn.",
-		});
-		expect(
-			messages.some(
-				message =>
-					message.role === "toolResult" &&
-					message.content.some(part => part.type === "text" && part.text === "preserved partial result"),
-			),
-		).toBe(true);
-		expect(messages.filter(message => message.role === "assistant" && message.stopReason === "aborted")).toHaveLength(
-			1,
-		);
-	});
-
-	it("marks a first user-message process-exit tail aborted with the selected model", async () => {
-		const defaultModel = getSlopModelOrThrow("slop-v3");
-		const settings = Settings.isolated();
-		settings.setModelRole("default", modelValue(defaultModel));
-		const sessionManager = SessionManager.create(tempDir.path(), path.join(tempDir.path(), "interrupted-user"));
-		sessionManager.appendModelChange(modelValue(defaultModel));
-		sessionManager.appendMessage({ role: "user", content: "inspect state", timestamp: Date.now() });
-		sessionManager.appendCustomEntry("session_exit", {
-			reason: "exit",
-			kind: "process_exit",
-			recordedAt: "2026-07-11T02:20:08.800Z",
-		});
-		const result = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
-			authStorage: sharedAuthStorage,
-			modelRegistry: sharedModelRegistry,
-			sessionManager,
-			settings,
-			disableExtensionDiscovery: true,
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
-		});
-		session = result.session;
-		expect(result.session.model?.id).toBe(defaultModel.id);
-		expect(
-			result.session.sessionManager
-				.getBranch()
-				.find(entry => entry.type === "message" && entry.message.role === "assistant"),
-		).toMatchObject({
+		},
+		{
 			type: "message",
 			message: {
 				role: "toolResult",

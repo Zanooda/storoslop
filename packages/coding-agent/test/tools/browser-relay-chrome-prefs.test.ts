@@ -210,6 +210,9 @@ describe("registerUnpackedExtension", () => {
 			);
 			expect(written.protection.super_mac).toBe(authenticator(SEED, DEVICE, "", macs as JsonValue));
 			expect(await Bun.file(`${secureFile}.storoslop-backup`).exists()).toBe(true);
-		});
+		} finally {
+			await fs.rm(dir, { recursive: true, force: true });
+			await fs.rm(extensionDir, { recursive: true, force: true });
+		}
 	});
 });

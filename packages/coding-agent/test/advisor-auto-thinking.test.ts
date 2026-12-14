@@ -67,9 +67,6 @@ describe("advisor auto thinking level", () => {
 			}),
 		);
 		modelRegistry = new ModelRegistry(authStorage, path.join(modelsDir.path(), "models.yml"));
-		const bundled = getBundledModel("anthropic", "claude-sonnet-4-5");
-		if (!bundled) throw new Error("Expected bundled anthropic/claude-sonnet-4-5 to exist");
-		model = bundled;
 	});
 
 	let session: AgentSession | undefined;
@@ -146,7 +143,7 @@ describe("advisor auto thinking level", () => {
 		},
 	);
 
-	function retryingAdvisor(chain: string, policy?: "never" | "cooldown-expiry") {
+	function retryingAdvisor(chain: string, policy?: "never" | "cooldown-expiry", failModelId = model.id) {
 		const primary = createMockModel({ handler: { content: ["primary complete"] } });
 		const mock = createMockModel();
 		const wire: string[] = [];
@@ -156,13 +153,14 @@ describe("advisor auto thinking level", () => {
 			{
 				"advisor.syncBacklog": "1",
 				"retry.baseDelayMs": 5,
-				"retry.fallbackChains": { advisor: [`storoslop/${FALLBACK_ADVISOR_MODEL}:minimal`] },
+				"retry.fallbackChains": { advisor: [chain] },
+				...(policy ? { "retry.fallbackRevertPolicy": policy } : {}),
 			},
 			(m, context, options) => {
 				wire.push(`${m.id}:${options?.reasoning}`);
-				if (m.id === ADVISOR_MODEL && !quotaFailed) {
-					quotaFailed = true;
-					advisorMock.push({
+				if (m.id === failModelId && !failed) {
+					failed = true;
+					mock.push({
 						throw: "Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 60s.",
 					});
 				} else {
@@ -179,8 +177,20 @@ describe("advisor auto thinking level", () => {
 		return { s, wire, fellBack: fellBack.promise };
 	}
 
+	it("retunes an auto advisor after returning from a fixed fallback", async () => {
+		const { s, wire, fellBack } = retryingAdvisor(
+			`storoslop/${FALLBACK_ADVISOR_MODEL}:minimal`,
+			undefined,
+			ADVISOR_MODEL,
+		);
+		const advisor = enable(s, Effort.Low);
+		const review = async (prompt: string) => {
+			await s.agent.prompt(prompt);
+			expect(await s.waitForAdvisorCatchup(5000)).toBe(true);
+			return wire.at(-1);
+		};
 		await s.agent.prompt("quota fails over to the fallback");
-		await fellBack.promise;
+		await fellBack;
 		expect(wire).toEqual([`${ADVISOR_MODEL}:${Effort.Low}`, `${FALLBACK_ADVISOR_MODEL}:minimal`]);
 		s.setThinkingLevel(Effort.High);
 		expect(await review("primary now high")).toBe(`${FALLBACK_ADVISOR_MODEL}:minimal`);

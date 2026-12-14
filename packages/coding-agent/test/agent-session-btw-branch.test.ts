@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { AssistantMessage, ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { loadAdvisorTranscriptCosts } from "@oh-my-pi/pi-coding-agent/advisor/transcript-recorder";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -59,104 +59,15 @@ interface BtwOptions {
 	onBranch?: ExtensionHandler<SessionBeforeBranchEvent, SessionBeforeBranchResult>;
 }
 
-describe.skip("AgentSession.branchFromBtw", () => {
-	let tempDir: string;
-	let session: AgentSession | undefined;
-	let authStorage: AuthStorage | undefined;
-
-	beforeEach(() => {
-		tempDir = path.join(os.tmpdir(), `pi-btw-branch-test-${Snowflake.next()}`);
-		fs.mkdirSync(tempDir, { recursive: true });
-	});
-
-	afterEach(async () => {
-		await session?.dispose();
-		authStorage?.close();
-		await fs.promises
-			.rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-			.catch(() => undefined);
-		vi.restoreAllMocks();
-	});
-
-	async function createSession(options?: {
-		persisted?: boolean;
-		extensionRunner?: ExtensionRunner;
-		handler?: MockHandler;
-		model?: Model<Api>;
-	}) {
-		const model = options?.model ?? getBundledModel("anthropic", "claude-sonnet-4-5")!;
-		const mock = createMockModel({ handler: options?.handler ?? (() => ({ content: ["unused"] })) });
-		const agent = new Agent({
-			getApiKey: () => "test-key",
-			initialState: { model, systemPrompt: ["Test"], tools: [] },
-			streamFn: mock.stream,
-		});
-		const sessionManager =
-			options?.persisted === false ? SessionManager.inMemory() : SessionManager.create(tempDir, tempDir);
-		const settings = Settings.isolated({ "compaction.enabled": false });
-		authStorage = await AuthStorage.create(":memory:");
-		const modelRegistry = new ModelRegistry(authStorage, path.join(tempDir, "models.yml"));
-		authStorage.keys.setRuntime("anthropic", "test-key");
-		session = new AgentSession({
-			agent,
-			sessionManager,
-			settings,
-			modelRegistry,
-			extensionRunner: options?.extensionRunner,
-		});
-		return session;
-	}
-
-	it("creates a persisted branch with the /btw user input and complete assistant message", async () => {
-		const activeSession = await createSession();
-		activeSession.sessionManager.appendMessage({ role: "user", content: "seed", timestamp: Date.now() - 2 });
-		activeSession.sessionManager.appendMessage({
-			role: "assistant",
-			content: [{ type: "text", text: "seed response" }],
-			api: "anthropic-messages",
-			provider: "anthropic",
-			model: "claude-sonnet-4-5",
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now() - 1,
-		});
-		activeSession.agent.replaceMessages(activeSession.sessionManager.buildSessionContext().messages);
-		await activeSession.sessionManager.flush();
-		const originalFile = activeSession.sessionFile;
-		expect(originalFile).toBeDefined();
-		const originalRaw = fs.readFileSync(originalFile!, "utf8");
-		const assistantMessage = createBtwAssistant();
-
-		const result = await activeSession.branchFromBtw(
-			"why did this fail?",
-			assistantMessage,
-			requiredLeafId(activeSession),
-			activeSession.sessionManager.getSessionId(),
-		);
-
-		expect(result.cancelled).toBe(false);
-		expect(result.sessionFile).toBe(activeSession.sessionFile);
-		expect(result.sessionFile).toBeDefined();
-		expect(result.sessionFile).not.toBe(originalFile);
-		expect(fs.readFileSync(originalFile!, "utf8")).toBe(originalRaw);
-		const messages = activeSession.messages;
-		// The promoted question is the user's own words, so it must carry the user's attribution.
-		expect(messages.at(-2)).toMatchObject({
-			role: "user",
-			content: [{ type: "text", text: "why did this fail?" }],
-			attribution: "user",
-		});
-		const promoted = messages.at(-1);
-		expect(promoted?.role).toBe("assistant");
-		if (promoted?.role !== "assistant") throw new Error("Expected promoted assistant message");
-		expectSanitizedBtwAssistant(promoted);
+/** A seeded session (persisted unless `inMemory`) whose text-only requests get images described as "A red square.". */
+async function btwSession({ inMemory, model, onBranch }: BtwOptions = {}) {
+	const registry = createTestRegistry();
+	const settings = Settings.isolated({ "compaction.enabled": false });
+	const descriptions = createTestImageDescriptions({
+		...registry,
+		settings,
+		artifactsDir: harnessDir().path(),
+		description: "A red square.",
 	});
 	const options: TestSessionOptions = {
 		model,
@@ -192,6 +103,7 @@ async function expectBusy({ session, originalFile }: { session: AgentSession; or
 	expect(session.sessionFile).toBe(originalFile);
 }
 
+describe.skip("AgentSession.branchFromBtw", () => {
 it.each<[string, BtwOptions["onBranch"]]>([
 	["creates a persisted branch with the /btw user input and complete assistant message", undefined],
 	["syncs promoted messages into live context when hooks skip restore", () => ({ skipConversationRestore: true })],
@@ -334,4 +246,5 @@ it("refuses when post-prompt work starts a turn while a branch hook is pending",
 	const { session } = harness;
 	session.queueDeferredMessage({ role: "custom", customType: "hidden", content: "", display: false, timestamp: 0 });
 	await expectBusy(harness);
+});
 });

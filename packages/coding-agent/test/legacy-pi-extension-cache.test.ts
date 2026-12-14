@@ -18,7 +18,7 @@ async function cacheFixture() {
 	const tempDir = TempDir.createSync("legacy-pi-extension-cache-");
 	tempDirs.push(tempDir);
 	const cacheRoot = path.join(tempDir.path(), "cache");
-	const cachePath = path.join(cacheRoot, "storoslop", "cache", "legacy-pi-extension-cache.db");
+	const cachePath = path.join(cacheRoot, APP_NAME, "cache", "legacy-pi-extension-cache.db");
 	await fs.mkdir(path.dirname(cachePath), { recursive: true });
 	return { dir: tempDir.path(), cacheRoot, cachePath };
 }
@@ -35,7 +35,7 @@ async function runProbe(
 	if (process.platform === "win32") {
 		env.HOME = cacheRoot;
 		env.USERPROFILE = cacheRoot;
-		env.PI_CONFIG_DIR = "storoslop";
+		env.PI_CONFIG_DIR = APP_NAME;
 	}
 	const proc = Bun.spawn([process.execPath, script, ...args], {
 		cwd: path.resolve(import.meta.dir, "../.."),
@@ -51,16 +51,6 @@ async function runProbe(
 	expect(exitCode, stderr).toBe(0);
 	return stdout;
 }
-
-afterEach(async () => {
-	for (const dir of tempDirs.splice(0)) await dir.remove();
-});
-
-test("warm extension analysis preserves import rewriting without reparsing", async () => {
-	const tempDir = TempDir.createSync("@legacy-pi-extension-cache-");
-	tempDirs.push(tempDir);
-	const cacheRoot = tempDir.path();
-	await fs.mkdir(path.join(cacheRoot, APP_NAME), { recursive: true });
 
 test("warm extension analysis preserves import rewriting without reparsing, in WAL mode (#9549)", async () => {
 	const { cacheRoot, cachePath } = await cacheFixture();

@@ -484,37 +484,18 @@ function routedSelector(model: Model<Api>): string {
 	return only ? `${sel(model)}@${only}` : sel(model);
 }
 
-describe("AgentSession retry fallback", () => {
-	beforeAll(allowUnrestrictedChatProvidersForTest);
-	afterAll(resetChatProviderRestrictionForTest);
-	let tempDir: TempDir;
-	let authStorage: AuthStorage;
-	let sharedRegistry: ModelRegistry;
-	let modelRegistry: ModelRegistry;
-	let session: AgentSession | undefined;
-
-	// Restored in afterEach after any test that redirects the agent dir.
-	const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-	const originalPiProfile = process.env.PI_PROFILE;
-	const originalOmpProfile = process.env.OMP_PROFILE;
-
-	// The model registry is an immutable fixture whose construction builds a
-	// canonical index over ~2.7k bundled models (~100ms). Build it (and the
-	// auth DB) once for the whole file instead of per-test; reset only the
-	// mutable retry-fallback cooldown state between tests.
-	beforeAll(async () => {
-		tempDir = TempDir.createSync("@pi-retry-fallback-");
-		await initTheme();
-		authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
-		authStorage.keys.setRuntime("anthropic", "anthropic-test-key");
-		authStorage.keys.setRuntime("openai", "openai-test-key");
-		authStorage.keys.setRuntime("fireworks", "fireworks-test-key");
-		authStorage.keys.setRuntime("google", "google-test-key");
-		authStorage.keys.setRuntime("google-vertex", "google-vertex-test-key");
-		authStorage.keys.setRuntime("openrouter", "openrouter-test-key");
-		authStorage.keys.setRuntime("devin", "devin-test-key");
-		authStorage.keys.setRuntime("openai-codex", "openai-codex-test-key");
-		sharedRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml"));
+/** A session on a routed OpenRouter primary that rate-limits once, falling back to MINI; records routed selectors. */
+function routedFallback(h: RetryFallbackHarness, model: Model<Api>, role: string, settings = {}) {
+	const routed: string[] = [];
+	const { session } = h.fallback({
+		model,
+		chains: [MINI],
+		roles: { default: role },
+		settings,
+		respond: (target, { attempt }) => {
+			routed.push(routedSelector(target));
+			return target.provider === "openrouter" && attempt === 0 ? RATE_LIMITED : { content: ["ok"] };
+		},
 	});
 	return { session, routed };
 }
@@ -720,6 +701,8 @@ const SAGA_WRITE_FAILURES: SagaWriteFailure[] = [
 ];
 
 describe("AgentSession retry fallback", () => {
+	beforeAll(allowUnrestrictedChatProvidersForTest);
+	afterAll(resetChatProviderRestrictionForTest);
 	const h = useRetryFallbackHarness();
 
 	it("advances through a role-keyed fallback chain across retries", async () => {
@@ -4296,6 +4279,8 @@ describe("AgentSession retry fallback", () => {
 		// routing is honoured for aggregator-shaped endpoints. A scoped registry
 		// (local to this test) exposes a storoslop model on an aggregator host so
 		// the role/chain below exercise "same provider+id, different route".
+		using tempDir = TempDir.createSync("@pi-retry-fallback-route-");
+		const authStorage = await AuthStorage.create(path.join(tempDir.path(), "auth.db"));
 		authStorage.keys.setRuntime("storoslop", "storoslop-test-key");
 		await Bun.write(
 			path.join(tempDir.path(), "routed-models.yml"),
@@ -4322,7 +4307,6 @@ describe("AgentSession retry fallback", () => {
 			}),
 		);
 		const routedRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "routed-models.yml"));
-		modelRegistry = routedRegistry;
 		const routedModel = routedRegistry.find("storoslop", "glm-4.7");
 		if (!routedModel) {
 			throw new Error("Expected the scoped storoslop/glm-4.7 fixture to exist");
@@ -4357,18 +4341,23 @@ describe("AgentSession retry fallback", () => {
 		});
 		settings.setModelRole("default", "storoslop/glm-4.7@cerebras");
 
-		session = new AgentSession({
+		const session = new AgentSession({
 			agent,
 			sessionManager: SessionManager.inMemory(),
 			settings,
-			modelRegistry,
+			modelRegistry: routedRegistry,
 		});
-		mockSchedulerWaitWithClock();
+		try {
+			mockSchedulerWaitWithClock();
 
-		await session.prompt("Fail over to another route of the same model");
-		await session.waitForIdle();
+			await session.prompt("Fail over to another route of the same model");
+			await session.waitForIdle();
 
-		expect(requestedModels).toContain("storoslop/glm-4.7@chutes");
-		expect(getLastAssistantMessage(session).stopReason).not.toBe("error");
+			expect(requestedModels).toContain("storoslop/glm-4.7@chutes");
+			expect(getLastAssistantMessage(session).stopReason).not.toBe("error");
+		} finally {
+			await session.dispose();
+			authStorage.close();
+		}
 	});
 });

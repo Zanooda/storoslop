@@ -633,6 +633,7 @@ describe("update-cli package manager commands", () => {
 	});
 });
 
+describe("update-cli Homebrew cleanup", () => {
 	it.skipIf(process.platform === "win32").each([
 		[
 			"configured cleanup opt-out",
@@ -1235,17 +1236,6 @@ describe("update-cli binary replacement", () => {
 });
 
 describe("update-cli binary replacement on locked backups", () => {
-	it("treats an EPERM on backup cleanup as a successful, completed update", async () => {
-		// Regression: on Windows the binary moved aside during the swap is still
-		// the running process image, so unlinking it throws EPERM. That cleanup
-		// failure must not turn a verified swap into "Update failed" (issue #845).
-		const dir = await makeTempDir();
-		const targetPath = path.join(dir, "storoslop.exe");
-		const tempPath = `${targetPath}.new`;
-		const backupPath = `${targetPath}.1700000000000.4242.bak`;
-		await Bun.write(targetPath, "old binary");
-		await Bun.write(tempPath, "new binary");
-
 	it("treats an EPERM on backup cleanup as a successful, completed update (#845)", async () => {
 		// On Windows the moved-aside binary is the running image; the next run's sweep reclaims it.
 		const realUnlink = nodeFs.promises.unlink.bind(nodeFs.promises);
@@ -1412,25 +1402,16 @@ describe("update-cli script-shim takeover", () => {
 	async function takeOver(reports: string, lockPs1: boolean) {
 		const dir = await makeTempDir();
 		await writeShims(dir);
-		// Real executable, no injected verifier: the takeover must verify the
-		// exe by explicit path — $which cached the shim path before it was
-		// renamed away, so a PATH re-resolution would fail here.
-		const exe = `#!/bin/sh\necho storoslop/${version}\n`;
-
-		await updateViaShimTakeover(path.join(dir, "storoslop.cmd"), version, {
+		if (lockPs1) renameLockingPs1();
+		const exe = `#!/bin/sh\necho storoslop/${reports}\n`;
+		const result = updateViaShimTakeover(path.join(dir, "storoslop.cmd"), version, {
 			binaryName,
 			fetchImpl: makeFetch(exe),
 			githubToken: "test-token",
 			verifyBinary,
 		});
-
-		expect(await Bun.file(path.join(dir, "storoslop.exe")).text()).toBe(exe);
-		for (const name in shims) expect(await Bun.file(path.join(dir, name)).exists()).toBe(remaining.includes(name));
-		expect(await residue(dir)).toEqual([]);
-		for (const forwarder of remaining) {
-			expect(await Bun.file(path.join(dir, forwarder)).text()).toContain('& "$PSScriptRoot\\storoslop.exe" @args');
-		}
-	});
+		return { dir, result };
+	}
 
 	it.each([false, true])("restores the original shims on a wrong version (ps1 locked: %p)", async lockPs1 => {
 		const { dir, result } = await takeOver("17.2.12", lockPs1);
@@ -1633,7 +1614,6 @@ describe("update-cli concurrent binary updates", () => {
 			verifyInstalledVersion: verify,
 		});
 
-		const runA = update(targetPath, serveDownload(build, slowBody), verify);
 		await aWroteFirstChunk.promise;
 		await updateViaBinaryAt(targetPath, version, {
 			binaryName,

@@ -11,26 +11,8 @@ function dump(label: string, rows: readonly string[]): void {
 describe("libkitty end-to-end", () => {
 	const fixture = interactiveFixture("pi-libkitty-e2e-", { columns: 120, rows: 32 });
 
-	beforeEach(async () => {
-		resetSettingsForTest();
-		tempDir = TempDir.createSync("@pi-libkitty-e2e-");
-		await Settings.init({ inMemory: true, cwd: tempDir.path() });
-		authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
-		const modelRegistry = new ModelRegistry(authStorage);
-		const model = modelRegistry.find("anthropic", "claude-sonnet-4-5");
-		if (!model) throw new Error("Expected claude-sonnet-4-5 to exist in registry");
-		session = new AgentSession({
-			agent: new Agent({ initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] } }),
-			sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
-			// The fork hides thinking by default; this suite exercises the toggle mechanics,
-			// so it starts from the upstream (visible) state.
-			settings: Settings.isolated({ hideThinkingBlock: false }),
-			modelRegistry,
-		});
-		term = new VirtualTerminal(120, 32);
-		const composer = new Composer({ terminal: term });
-		mode = new InteractiveMode(session, "test", () => {}, undefined, undefined, undefined, composer);
-	});
+	const buffer = (): string[] => [...fixture.term.scrollback(), ...fixture.term.screen()];
+	const viewport = (): string[] => fixture.term.screen();
 
 	async function draft(text: string) {
 		await fixture.mode.init({ suppressWelcomeIntro: true });
@@ -145,100 +127,94 @@ describe("libkitty end-to-end", () => {
 		}
 	});
 
+	const assistant = (
+		content: AssistantMessage["content"],
+		stopReason: AssistantMessage["stopReason"] = "stop",
+	): AssistantMessage => ({
+		...createAssistantMessage(""),
+		content,
+		stopReason,
+		model: "claude-sonnet",
+		timestamp: 1,
+	});
+	const filler = () =>
+		Array.from({ length: 12 }, (_, i) => assistant([{ type: "text", text: `Filler answer ${i}.` }]));
+
 	// Fork: the TUI runs on ghostty-web, not libkitty, so native-scrollback
 	// retirement differs and these two cases cannot hold. Skipped to keep the
 	// rest of the end-to-end coverage running.
-	it.skip("hides thinking already retired to native scrollback when Ctrl+T toggles", async () => {
-		const usage: Usage = {
-			input: 0,
-			output: 0,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 0,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		};
-		const assistantText = (text: string): AssistantMessage => ({
-			role: "assistant",
-			content: [{ type: "text", text }],
-			api: "anthropic-messages",
-			provider: "anthropic",
-			model: "claude-sonnet",
-			usage,
-			stopReason: "stop",
-			timestamp: 1,
-		});
-		const THINK = "RETIRED_REASONING_MARKER";
-		const thinkingMessage: AssistantMessage = {
-			role: "assistant",
-			content: [
-				{ type: "thinking", thinking: THINK },
-				{ type: "text", text: "First visible answer." },
-			],
-			api: "anthropic-messages",
-			provider: "anthropic",
-			model: "claude-sonnet",
-			usage,
-			stopReason: "stop",
-			timestamp: 1,
-		};
+	describe.skip("retired content hiding", () => {
+		it.each(["thinking", "tool activity"])(
+			"hides retired %s through the real shortcut and preserves the draft",
+			async kind => {
+				fixture.start({ columns: 120, rows: 10 });
+				const { mode, term } = fixture;
+				await mode.init({ suppressWelcomeIntro: true });
+				void mode.getUserInput();
+				await term.settle();
 
-		// A short viewport forces the oldest finalized blocks into immutable
-		// terminal history, which is where the regression hid (a plain viewport
-		// repaint leaves retired rows untouched).
-		term = new VirtualTerminal(120, 10);
-		const composer = new Composer({ terminal: term });
-		mode = new InteractiveMode(session, "test", () => {}, undefined, undefined, undefined, composer);
+				const marker = "RETIRED_CONTENT_MARKER";
+				if (kind === "thinking") {
+					const first = assistant([
+						{ type: "thinking", thinking: marker },
+						{ type: "text", text: "First visible answer." },
+					]);
+					mode.noteDisplayableThinkingContent(first);
+					mode.addMessageToChat(first);
+					for (const reply of filler()) mode.addMessageToChat(reply);
+				} else {
+					const id = "retired-tool-call";
+					const call = assistant(
+						[{ type: "toolCall", id, name: "bash", arguments: { command: `printf ${marker}` } }],
+						"toolUse",
+					);
+					const result: ToolResultMessage = {
+						role: "toolResult",
+						toolCallId: id,
+						toolName: "bash",
+						content: [{ type: "text", text: marker }],
+						isError: false,
+						timestamp: 2,
+					};
+					mode.keybindings.setUserBindings({ "app.tools.toggleVisibility": "alt+o" });
+					mode.renderSessionContext({
+						messages: [call, result, ...filler()],
+						models: {},
+						injectedTtsrRules: [],
+						mode: "none",
+					});
+				}
+
+				// Force the initial content into committed scrollback, not just the live viewport.
+				const retired = () => term.scrollback().some(row => row.includes(marker));
+				for (let i = 0; i < 20 && !retired(); i++) await term.settle();
+				expect(retired()).toBe(true);
+				const draft = "LIVE_EDITOR_DRAFT";
+				term.type(draft);
+				await term.waitFor(() => viewport().some(row => row.includes(draft)));
+
+				if (kind === "thinking") term.press("ctrl+t");
+				else {
+					term.press("alt+o");
+					await term.waitFor(() => mode.toolActivity === "concise");
+					term.press("alt+o");
+				}
+				const hidden = () => !buffer().some(row => row.includes(marker));
+				await term.waitFor(hidden);
+				expect(hidden()).toBe(true);
+				if (kind === "tool activity") expect(mode.toolActivity).toBe("hidden");
+				expect(viewport().some(row => row.includes(draft))).toBe(true);
+			},
+		);
+	});
+
+	it("keeps a reply above an open ask form in scrollback or on screen", async () => {
+		const markers = Array.from({ length: 30 }, (_, i) => `Reply marker ${i + 1} of 30.`);
+		fixture.start({ columns: 100, rows: 30 });
+		const { mode, term } = fixture;
 		await mode.init({ suppressWelcomeIntro: true });
 		void mode.getUserInput();
-		await term.waitForRender();
-
-		// Observed reasoning content unlocks Ctrl+T and renders the block visible.
-		mode.noteDisplayableThinkingContent(thinkingMessage);
-		mode.addMessageToChat(thinkingMessage);
-		for (let i = 0; i < 12; i++) {
-			mode.addMessageToChat(assistantText(`Filler answer number ${i} occupying a transcript row.`));
-		}
-
-		// Retirement offers one finalized batch per frame under capacity pressure;
-		// drive frames until the thinking turn commits to native scrollback.
-		const committedRows = () => {
-			const { baseY } = term.getBufferPosition();
-			return plainRows(term.getScrollBuffer()).slice(0, baseY);
-		};
-		for (let i = 0; i < 20 && !committedRows().some(row => row.includes(THINK)); i++) {
-			mode.ui.requestRender(true);
-			await term.waitForRender();
-		}
-		expect(committedRows().some(row => row.includes(THINK))).toBe(true);
-
-		// A live editor draft must survive the toggle's history rebuild.
-		term.sendInput("LIVE_EDITOR_DRAFT");
-		await term.waitForRender(() => plainRows(term.getViewport()).some(row => row.includes("LIVE_EDITOR_DRAFT")));
-
-		// Ctrl+T (0x14): the real keybinding path toggles thinking hidden.
-		term.sendInput("\x14");
-		await term.waitForRender(() => !plainRows(term.getScrollBuffer()).some(row => row.includes(THINK)));
-
-		// The retired history was cleared and replayed hidden — the marker is gone
-		// from scrollback and viewport alike — while the live editor stays mounted.
-		expect(plainRows(term.getScrollBuffer()).some(row => row.includes(THINK))).toBe(false);
-		expect(plainRows(term.getViewport()).some(row => row.includes("LIVE_EDITOR_DRAFT"))).toBe(true);
-	});
-	// Fork: the TUI runs on ghostty-web, not libkitty, so native-scrollback
-	// retirement differs and these two cases cannot hold. Skipped to keep the
-	// rest of the end-to-end coverage running.
-	it.skip("hides tool activity already retired to native scrollback when the real shortcut toggles", async () => {
-		const usage: Usage = {
-			input: 0,
-			output: 0,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 0,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		};
-		const TOOL_MARKER = "RETIRED_TOOL_ACTIVITY_MARKER";
-		const callId = "retired-tool-call";
-		const toolCall: AssistantMessage = {
+		mode.addMessageToChat({
 			role: "assistant",
 			content: [{ type: "text", text: markers.join("\n\n") }],
 			api: "anthropic-messages",

@@ -256,9 +256,9 @@ async function awaitAbort(signal: AbortSignal): Promise<never> {
 }
 
 describe.skip("advisor", () => {
-	describe("advisor system prompt", () => {
-		it("forbids concrete claims about tool arguments hidden from the advisor transcript", () => {
-			const messages = [
+	describe("formatSessionHistoryMarkdown", () => {
+		it("renders tool arguments as the advisor sees them, without hidden argument claims", () => {
+			const rendered = formatSessionHistoryMarkdown([
 				{
 					role: "assistant",
 					content: [

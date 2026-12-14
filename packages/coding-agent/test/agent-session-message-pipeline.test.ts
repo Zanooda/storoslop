@@ -175,7 +175,7 @@ function mockMemoryBackend(
 	beforeAgentStartPrompt: MemoryBackend["beforeAgentStartPrompt"],
 	instructions: () => string | undefined = () => undefined,
 ): void {
-	vi.spyOn(memoryBackend, "resolveMemoryBackend").mockResolvedValue({
+	memoryBackend.setMemoryBackendForTest({
 		id: "mnemopi",
 		async start() {},
 		async buildDeveloperInstructions() {
@@ -1444,30 +1444,9 @@ describe("AgentSession message pipeline", () => {
 					},
 				};
 			},
-		};
-		memoryBackend.setMemoryBackendForTest(fakeBackend);
-		registerCustomApi(api, (_model, context) => {
-			contexts.push(context);
-			const stream = new AssistantMessageEventStream();
-			queueMicrotask(() => {
-				const message = createAssistantMessage("ok");
-				stream.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
-				stream.push({ type: "done", reason: "stop", message });
-			});
-			return stream;
-		});
-		const model = buildModel({
-			id: "local-model",
-			name: "Local Model",
-			api,
-			provider: "ollama",
-			baseUrl: "http://127.0.0.1:11434",
-			reasoning: false,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 4096,
-			maxTokens: 1024,
-		} as ModelSpec<Api>) as Model<Api>;
+			() => systemPrompt()[1],
+		);
+		const { api, contexts } = scriptedApi();
 		const agent = new Agent({
 			initialState: { model: localModel(api), systemPrompt: systemPrompt(), messages: [], tools: [] },
 		});
@@ -1544,35 +1523,15 @@ describe("AgentSession message pipeline", () => {
 			details: { scope: "test", memories: [{ id: "m1", text: "The deploy host is beta-9." }] },
 		};
 		let recalled = false;
-		const fakeBackend: MemoryBackend = {
-			id: "mnemopi",
-			async start() {},
-			async buildDeveloperInstructions() {
-				return undefined;
-			},
-			async clear() {},
-			async enqueue() {},
-			async beforeAgentStartPrompt() {
-				if (recalled) return undefined;
-				return {
-					notice,
-					commit: () => {
-						recalled = true;
-						return true;
-					},
-				};
-			},
-		};
-		memoryBackend.setMemoryBackendForTest(fakeBackend);
-		registerCustomApi(api, (_model, context) => {
-			contexts.push(context);
-			const stream = new AssistantMessageEventStream();
-			queueMicrotask(() => {
-				const message = createAssistantMessage("ok");
-				stream.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
-				stream.push({ type: "done", reason: "stop", message });
-			});
-			return stream;
+		mockMemoryBackend(async () => {
+			if (recalled) return undefined;
+			return {
+				notice,
+				commit: () => {
+					recalled = true;
+					return true;
+				},
+			};
 		});
 		const { api, contexts } = scriptedApi();
 		const session = makeSession({
@@ -1614,36 +1573,16 @@ describe("AgentSession message pipeline", () => {
 				};
 			});
 		};
-		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-		// Fork: local/discoverable providers (ollama, …) are no longer implicit
-		// keyless providers, so the fixture configures the credential explicitly.
-		authStorage.keys.setRuntime(model.provider, "test-key");
-		const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
-		const { session } = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
-			sessionManager: SessionManager.inMemory(tempDir.path()),
-			authStorage,
-			modelRegistry,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"provider.appendOnlyContext": "auto",
-			}),
-			model,
-			disableExtensionDiscovery: true,
-			extensions: [rewritePriorAssistant],
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
-			taskDepth: 1,
-			agentId: "SubAgent",
-		});
-		try {
-			expect(session.agent.appendOnlyContext).toBeDefined();
+		const { session } = await sdkSession(
+			localModel(api, { provider: "llama.cpp", baseUrl: "http://127.0.0.1:8080/v1" }),
+			{
+				settings: isolated({ "provider.appendOnlyContext": "auto" }),
+				extensions: [rewritePriorAssistant],
+				taskDepth: 1,
+				agentId: "SubAgent",
+			},
+		);
+		expect(session.agent.appendOnlyContext).toBeDefined();
 
 		await session.sendUserMessage("first");
 		await session.sendUserMessage("second");
@@ -1726,60 +1665,25 @@ describe("AgentSession message pipeline", () => {
 				return { input: { command: "echo revised" } };
 			});
 		};
-		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-		// Fork: local/discoverable providers (ollama, …) are no longer implicit
-		// keyless providers, so the fixture configures the credential explicitly.
-		authStorage.keys.setRuntime(model.provider, "test-key");
-		const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
-		const { session } = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
-			sessionManager: SessionManager.inMemory(tempDir.path()),
-			authStorage,
-			modelRegistry,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"bash.autoBackground.enabled": false,
-				"bashInterceptor.enabled": false,
-			}),
-			model,
-			disableExtensionDiscovery: true,
-			extensions: [reviseBash],
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
-			toolNames: ["bash"],
+		const { session } = await toolTurnSession("bash", { command: "echo original" }, { extensions: [reviseBash] }).sdk;
+		const startArgs: unknown[] = [];
+		session.subscribe(event => {
+			if (event.type === "tool_execution_start") startArgs.push(event.args);
 		});
-		try {
-			const startArgs: unknown[] = [];
-			session.subscribe(event => {
-				if (event.type === "tool_execution_start") startArgs.push(event.args);
-			});
 
-			await session.sendUserMessage("run it");
+		await session.sendUserMessage("run it");
 
-			expect(handlerCalls).toBe(1);
-			expect(startArgs).toEqual([{ command: "echo revised" }]);
-			const messages = session.agent.state.messages;
-			const toolCallBlock = messages
-				.filter(m => m.role === "assistant")
-				.flatMap(m => (m as { content: Array<{ type: string }> }).content)
-				.find(c => c.type === "toolCall") as { arguments?: unknown } | undefined;
-			expect(toolCallBlock?.arguments).toEqual({ command: "echo revised" });
-			const toolResult = messages.find(m => m.role === "toolResult") as
-				| { content: Array<{ type: string; text?: string }> }
-				| undefined;
-			const text = toolResult?.content.find(block => block.type === "text")?.text ?? "";
-			expect(text).toContain("revised");
-			expect(text).not.toContain("original");
-		} finally {
-			await session.dispose();
-			authStorage.close();
-		}
+		expect(handlerCalls).toBe(1);
+		expect(startArgs).toEqual([{ command: "echo revised" }]);
+		const messages = session.agent.state.messages;
+		const toolCallBlock = messages
+			.flatMap(message => (message.role === "assistant" ? message.content : []))
+			.find(block => block.type === "toolCall");
+		expect(toolCallBlock?.type === "toolCall" && toolCallBlock.arguments).toEqual({ command: "echo revised" });
+		const toolResult = messages.find(message => message.role === "toolResult");
+		const text = JSON.stringify(toolResult?.content);
+		expect(text).toContain("revised");
+		expect(text).not.toContain("original");
 	});
 
 	it("delivers tool_call and tool_result additionalContext on the next provider request", async () => {
@@ -1795,37 +1699,8 @@ describe("AgentSession message pipeline", () => {
 					: undefined,
 			);
 		};
-		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-		// Fork: local/discoverable providers (ollama, …) are no longer implicit
-		// keyless providers, so the fixture configures the credential explicitly.
-		authStorage.keys.setRuntime(model.provider, "test-key");
-		const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
-		const { session } = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
-			sessionManager: SessionManager.inMemory(tempDir.path()),
-			authStorage,
-			modelRegistry,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"bash.autoBackground.enabled": false,
-				"bashInterceptor.enabled": false,
-				"tools.commands": false,
-			}),
-			model,
-			disableExtensionDiscovery: true,
-			extensions: [addToolContext],
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
-			toolNames: ["bash"],
-		});
-		try {
-			await session.sendUserMessage("run it");
+		const { contexts, sdk } = toolTurnSession("bash", { command: "echo output" }, { extensions: [addToolContext] });
+		const { session } = await sdk;
 
 		await session.sendUserMessage("run it");
 
@@ -1865,37 +1740,8 @@ describe("AgentSession message pipeline", () => {
 				},
 			});
 		};
-		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-		// Fork: local/discoverable providers (ollama, …) are no longer implicit
-		// keyless providers, so the fixture configures the credential explicitly.
-		authStorage.keys.setRuntime(model.provider, "test-key");
-		const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
-		const { session } = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
-			sessionManager: SessionManager.inMemory(tempDir.path()),
-			authStorage,
-			modelRegistry,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"bash.autoBackground.enabled": false,
-				"bashInterceptor.enabled": false,
-				"tools.commands": false,
-			}),
-			model,
-			disableExtensionDiscovery: true,
-			extensions: [wrapBash],
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
-			toolNames: ["bash"],
-		});
-		try {
-			await session.sendUserMessage("run it");
+		const { contexts, sdk } = toolTurnSession("bash", { command: "echo from-model" }, { extensions: [wrapBash] });
+		const { session } = await sdk;
 
 		await session.sendUserMessage("run it");
 
@@ -1920,38 +1766,13 @@ describe("AgentSession message pipeline", () => {
 				},
 			});
 		};
-		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-		// Fork: local/discoverable providers (ollama, …) are no longer implicit
-		// keyless providers, so the fixture configures the credential explicitly.
-		authStorage.keys.setRuntime(model.provider, "test-key");
-		const modelRegistry = new ModelRegistry(authStorage, tempDir.join("models.yml"));
-		const { session } = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
-			sessionManager: SessionManager.inMemory(tempDir.path()),
-			authStorage,
-			modelRegistry,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"tools.commands": false,
-				"web_search.enabled": true,
-			}),
-			model,
-			disableExtensionDiscovery: true,
-			extensions: [customWebSearch],
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
-			toolNames: ["web_search"],
-		});
-		try {
-			await session.sendUserMessage("search");
+		const { session } = await toolTurnSession("web_search", {}, { extensions: [customWebSearch] }).sdk;
 
 		await session.sendUserMessage("search");
+
+		const toolResult = session.agent.state.messages.find(message => message.role === "toolResult");
+		expect(toolResult?.content).toEqual([{ type: "text", text: "custom-web-search-result" }]);
+	});
 
 	it("clears promoted memory from the base prompt when switching sessions", async () => {
 		using tempDir = TempDir.createSync("@pi-injected-memory-switch-");

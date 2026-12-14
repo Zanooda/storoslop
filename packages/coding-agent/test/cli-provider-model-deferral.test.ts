@@ -80,107 +80,79 @@ describe("--model with a colon in a model id the startup catalog lacks", () => {
 		expect(options.modelPattern).toBe("proxy/auto:eea");
 	});
 
-describe("print-mode suggestions for a provider-qualified miss", () => {
-	test("never lists other providers' models", async () => {
-		const home = path.join(os.tmpdir(), `pi-cli-qualified-hint-${Snowflake.next()}`);
-		fs.mkdirSync(home, { recursive: true });
-		try {
-			const proc = Bun.spawn(
-				[
-					process.execPath,
-					path.resolve(import.meta.dir, "../src/cli.ts"),
-					"--no-title",
-					"--no-lsp",
-					"--no-extensions",
-					"--no-tools",
-					"--no-session",
-					"-p",
-					"--provider",
-					"anthropic",
-					"--model",
-					"gpt-4o",
-					"hi",
-				],
-				{
-					cwd: home,
-					env: {
-						PATH: process.env.PATH,
-						HOME: home,
-						USERPROFILE: home,
-						TMPDIR: process.env.TMPDIR,
-						NO_COLOR: "1",
-						ANTHROPIC_API_KEY: "test-key",
-						OPENAI_API_KEY: "test-key",
-						// Child processes do not inherit the bun-test preload; opt in explicitly.
-						PI_TEST_UNRESTRICTED_CHAT: "1",
-					},
-					stdin: "ignore",
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
-			const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-			expect(exitCode).toBe(1);
-			expect(stderr).toContain('Model "anthropic/gpt-4o" not found');
-			expect(stderr).not.toContain("openai/");
-		} finally {
-			removeSyncWithRetries(home);
-		}
-	}, 60_000);
+	test("still fails at once on an unknown id with a thinking suffix", async () => {
+		await expect(build(["--model", "ext-gateway/unknown-model:high"])).rejects.toThrow("exited with 1");
+	});
 });
 
-describe("print mode with a stale configured default", () => {
-	// Fork: the single-provider registry replaces a stale default without the upstream
-	// warning line (and the case then stalls on the fallback request).
-	test.skip("warns on stderr naming the stale default and the model that runs instead", async () => {
-		const home = path.join(os.tmpdir(), `pi-cli-stale-default-${Snowflake.next()}`);
-		const agentDir = path.join(home, ".storoslop", "agent");
-		fs.mkdirSync(agentDir, { recursive: true });
-		fs.writeFileSync(
-			path.join(agentDir, "config.yml"),
-			"modelRoles:\n  default: anthropic/claude-sonnet-9-9\nretry:\n  enabled: false\n",
-		);
-		try {
-			const proc = Bun.spawn(
-				[
-					process.execPath,
-					path.resolve(import.meta.dir, "../src/cli.ts"),
-					"--no-title",
-					"--no-lsp",
-					"--no-extensions",
-					"--no-tools",
-					"--no-session",
-					"-p",
-					"hi",
-				],
-				{
-					cwd: home,
-					env: {
-						PATH: process.env.PATH,
-						HOME: home,
-						USERPROFILE: home,
-						TMPDIR: process.env.TMPDIR,
-						NO_COLOR: "1",
-						ANTHROPIC_API_KEY: "test-key",
-						// The fallback model's request never reaches Anthropic; the test stops the run once the warning is out.
-						ANTHROPIC_BASE_URL: "http://127.0.0.1:9",
-						PI_TEST_UNRESTRICTED_CHAT: "1",
-					},
-					stdin: "ignore",
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
-			const warning = "Default model anthropic/claude-sonnet-9-9 not found. Using anthropic/";
-			const stderr = await readUntil(proc.stderr, warning);
-			proc.kill();
-			await proc.exited;
-			expect(stderr).toContain(warning);
-		} finally {
-			removeSyncWithRetries(home);
-		}
-	}, 60_000);
-});
+test("print-mode suggestions for a provider-qualified miss never list other providers' models", async () => {
+	using home = TempDir.createSync("pi-cli-qualified-hint-");
+	const proc = spawnPrintCli(home.path(), ["--provider", "anthropic", "--model", "gpt-4o", "hi"], {
+		ANTHROPIC_API_KEY: "test-key",
+		OPENAI_API_KEY: "test-key",
+	});
+	const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+	expect(exitCode).toBe(1);
+	expect(stderr).toContain('Model "anthropic/gpt-4o" not found');
+	expect(stderr).not.toContain("openai/");
+}, 60_000);
+
+// Fork: the single-provider registry replaces a stale default without the upstream
+// warning line (and the case then stalls on the fallback request).
+test.skip("print mode warns on stderr naming a stale configured default and its replacement", async () => {
+	using home = TempDir.createSync("pi-cli-stale-default-");
+	await Bun.write(
+		home.join(".storoslop", "agent", "config.yml"),
+		"modelRoles:\n  default: anthropic/claude-sonnet-9-9\nretry:\n  enabled: false\n",
+	);
+	// The fallback model's request fails at the dead proxy; stop the run once the warning is out.
+	const proc = spawnPrintCli(home.path(), ["hi"], { ANTHROPIC_API_KEY: "test-key" });
+	const warning = "Default model anthropic/claude-sonnet-9-9 not found. Using anthropic/";
+	const stderr = await readUntil(proc.stderr, warning);
+	proc.kill();
+	await proc.exited;
+	expect(stderr).toContain(warning);
+}, 60_000);
+
+/** Closed local port: every request through it is refused at once. */
+const DEAD_PROXY = "http://127.0.0.1:9";
+
+/** `omp -p` in an isolated `home`, with the online discovery pass failing fast at a dead proxy. */
+function spawnPrintCli(home: string, args: string[], env: Record<string, string>) {
+	return Bun.spawn(
+		[
+			process.execPath,
+			path.resolve(import.meta.dir, "../src/cli.ts"),
+			"--no-title",
+			"--no-lsp",
+			"--no-extensions",
+			"--no-tools",
+			"--no-session",
+			"-p",
+			...args,
+		],
+		{
+			cwd: home,
+			env: {
+				PATH: process.env.PATH,
+				HOME: home,
+				USERPROFILE: home,
+				TMPDIR: process.env.TMPDIR,
+				NO_COLOR: "1",
+				HTTP_PROXY: DEAD_PROXY,
+				HTTPS_PROXY: DEAD_PROXY,
+				// Test runtime: keeps the child off the OS keychain.
+				PI_TEST_RUNTIME: "1",
+				// Child processes do not inherit the bun-test preload; opt in explicitly.
+				PI_TEST_UNRESTRICTED_CHAT: "1",
+				...env,
+			},
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+}
 
 /** Stderr read until it contains `needle`, or all of it once the stream ends without it. */
 async function readUntil(stream: ReadableStream<Uint8Array>, needle: string): Promise<string> {

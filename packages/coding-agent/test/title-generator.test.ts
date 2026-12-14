@@ -693,26 +693,22 @@ describe("terminal title runtime", () => {
 			expect(titles.length).toBeGreaterThan(0);
 			expect(titles.every(title => SPINNER_FRAMES.some(frame => title.includes(frame)))).toBe(true);
 			expect(titles.some(title => title !== "S ⠋ windows-project")).toBe(true);
-		} finally {
-			Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
-		}
+		});
 	});
 
 	it("keeps the working title static under WSL", () => {
 		const originalWslDistro = process.env.WSL_DISTRO_NAME;
 		process.env.WSL_DISTRO_NAME = "Ubuntu";
 		try {
-			Object.defineProperty(process, "platform", { value: "linux", configurable: true });
-			process.env.WSL_DISTRO_NAME = "Ubuntu";
-			setSessionTerminalTitle("wsl-project");
-			resetEmitted();
-
-			setTerminalTitleState("working");
-			expect(emittedTitles()).toEqual(["S : wsl-project"]);
-
-			resetEmitted();
-			vi.advanceTimersByTime(400);
-			expect(emittedTitles()).toEqual([]);
+			withPlatform("linux", () => {
+				setSessionTerminalTitle("wsl-project");
+				resetEmitted();
+				setTerminalTitleState("working");
+				expect(emittedTitles()).toEqual(["S : wsl-project"]);
+				resetEmitted();
+				vi.advanceTimersByTime(400);
+				expect(emittedTitles()).toEqual([]);
+			});
 		} finally {
 			if (originalWslDistro === undefined) delete process.env.WSL_DISTRO_NAME;
 			else process.env.WSL_DISTRO_NAME = originalWslDistro;
@@ -766,9 +762,7 @@ describe("terminal title runtime", () => {
 			resetEmitted();
 			vi.advanceTimersByTime(400);
 			expect(emittedTitles()).toEqual([]);
-		} finally {
-			Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
-		}
+		});
 	});
 
 	it("releases the override when an extension sets an empty title", () => {

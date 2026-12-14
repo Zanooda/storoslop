@@ -7,76 +7,19 @@ import {
 	resolveProfileAliasCommandFromProcess,
 } from "../src/cli/profile-alias";
 
-describe("profile alias installer", () => {
-	it("writes a bash-cstoroslopatible function that forwards subcommands through storoslop", async () => {
-		const files = new Map<string, string>();
-
-		const result = await installProfileAlias({
-			profile: "work",
-			aliasName: "storoslop-work",
-			shellPath: "/bin/bash",
-			platform: "linux",
-			homeDir: "/home/me",
-			readFile: async filePath => files.get(filePath) ?? "",
-			writeFile: async (filePath, content) => {
-				files.set(filePath, content);
-			},
-		});
-
-		expect(result.configPath).toBe("/home/me/.bashrc");
-		expect(result.command).toBe("storoslop --profile=work");
-		expect(files.get("/home/me/.bashrc")).toContain("storoslop-work() {");
-		expect(files.get("/home/me/.bashrc")).toContain('command storoslop --profile=work "$@"');
-	});
-
-	it("resolves source invocations without forcing the source checkout as cwd", () => {
-		const command = resolveProfileAliasCommandFromProcess({
-			argv: ["/bin/bun", "src/cli.ts"],
-			cwd: "/repo/packages/coding-agent",
-		});
-
-		// path.resolve is platform-dependent (adds drive letter on Windows);
-		// the code normalizes to forward slashes for POSIX shell fields.
-		const expectedScriptPath = path.resolve("/repo/packages/coding-agent", "src/cli.ts");
-		const expectedPosixPath = expectedScriptPath.replace(/\\/g, "/");
-
-		expect(command.display).toBe(`/bin/bun ${expectedPosixPath}`);
-		expect(command.posix).toBe(`'/bin/bun' '${expectedPosixPath}'`);
-		expect(command.fish).toBe(`'/bin/bun' '${expectedPosixPath}'`);
-		expect(command.powerShell).toBe(`'/bin/bun' '${expectedScriptPath}'`);
-	});
-
-	it("uses the installed command for a compiled standalone invocation", () => {
-		const command = resolveProfileAliasCommandFromProcess({
-			argv: ["bun", "/$bunfs/root/packages/coding-agent/src/cli.js"],
-			compiled: true,
-		});
-
-		expect(command).toEqual({
-			display: "storoslop",
-			posix: "storoslop",
-			fish: "storoslop",
-			powerShell: "storoslop",
-		});
-	});
-
-	it("normalizes a backslash runtime path for POSIX shell command fields", () => {
-		// On Windows argv[0] is typically a native path like C:\Users\me\.bun\bin\bun.exe;
-		// bash/zsh/fish fields must use forward slashes while PowerShell keeps the native path.
-		const runtime = "C:\\Users\\me\\.bun\\bin\\bun.exe";
-		const command = resolveProfileAliasCommandFromProcess({
-			argv: [runtime, "src/cli.ts"],
-			cwd: "/repo/packages/coding-agent",
-		});
-
-		const expectedScriptPath = path.resolve("/repo/packages/coding-agent", "src/cli.ts");
-		const expectedPosixPath = expectedScriptPath.replace(/\\/g, "/");
-		const posixRuntime = runtime.replace(/\\/g, "/");
-
-		expect(command.display).toBe(`${posixRuntime} ${expectedPosixPath}`);
-		expect(command.posix).toBe(`'${posixRuntime}' '${expectedPosixPath}'`);
-		expect(command.fish).toBe(`'${posixRuntime}' '${expectedPosixPath}'`);
-		expect(command.powerShell).toBe(`'${runtime}' '${expectedScriptPath}'`);
+/** Install the `storoslop-work` alias for profile `work` against an in-memory filesystem. */
+async function install(options: Partial<ProfileAliasInstallOptions>, initial: Record<string, string> = {}) {
+	const files = new Map(Object.entries(initial));
+	const result = await installProfileAlias({
+		profile: "work",
+		aliasName: "storoslop-work",
+		homeDir: "/home/me",
+		env: {},
+		readFile: async filePath => files.get(filePath) ?? "",
+		writeFile: async (filePath, content) => {
+			files.set(filePath, content);
+		},
+		...options,
 	});
 	return { result, files, content: files.get(result.configPath) ?? "" };
 }

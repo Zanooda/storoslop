@@ -21,6 +21,36 @@ const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
 const sharedDir = TempDir.createSync("pi-agent-session-eager-todo-shared-");
 const authStorage = await AuthStorage.create(path.join(sharedDir.path(), "auth.db"));
 authStorage.keys.setRuntime("anthropic", "test-key");
+// Fork: storoslop is the only selectable provider. Configure it via models.yml
+// (with a key) so the todo-init title-refresh path can resolve a titling model
+// and actually run, rather than bailing on an empty getAvailable().
+await Bun.write(
+	path.join(sharedDir.path(), "models.yml"),
+	JSON.stringify({
+		providers: {
+			storoslop: {
+				baseUrl: "http://slop.storo.cloud/v1",
+				apiKey: "TEST_KEY",
+				api: "openai-completions",
+				models: [
+					{
+						id: "slop-v3",
+						name: "slop-v3",
+						reasoning: true,
+						thinking: {
+							mode: "budget",
+							efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+						},
+						input: ["text"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow: 100000,
+						maxTokens: 8000,
+					},
+				],
+			},
+		},
+	}),
+);
 const modelRegistry = new ModelRegistry(authStorage, path.join(sharedDir.path(), "models.yml"));
 const previousNoTitle = Bun.env.PI_NO_TITLE;
 afterAll(() => {
@@ -120,47 +150,13 @@ describe("AgentSession eager todo enforcement", () => {
 		return promise;
 	}
 
-	beforeAll(async () => {
-		sharedDir = TempDir.createSync("@pi-agent-session-eager-todo-shared-");
-		sharedAuthStorage = await AuthStorage.create(path.join(sharedDir.path(), "auth.db"));
-		sharedAuthStorage.keys.setRuntime("anthropic", "test-key");
-		// Fork: storoslop is the only selectable provider. Configure it via models.yml
-		// (with a key) so the todo-init title-refresh path can resolve a titling model
-		// and actually run, rather than bailing on an empty getAvailable().
-		await Bun.write(
-			path.join(sharedDir.path(), "models.yml"),
-			JSON.stringify({
-				providers: {
-					storoslop: {
-						baseUrl: "http://slop.storo.cloud/v1",
-						apiKey: "TEST_KEY",
-						api: "openai-completions",
-						models: [
-							{
-								id: "slop-v3",
-								name: "slop-v3",
-								reasoning: true,
-								thinking: {
-									mode: "budget",
-									efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
-								},
-								input: ["text"],
-								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-								contextWindow: 100000,
-								maxTokens: 8000,
-							},
-						],
-					},
-				},
-			}),
-		);
-		sharedModelRegistry = new ModelRegistry(sharedAuthStorage, path.join(sharedDir.path(), "models.yml"));
-	});
-
-	afterAll(() => {
-		sharedAuthStorage.close();
-		sharedDir.removeSync();
-	});
+	/** Run a prompt whose first turn inits todos; when `expectedTitle` is given, also wait for it to apply. */
+	async function replan(expectedTitle?: string): Promise<void> {
+		mock.push(todoInit("Replan parser diagnostics"));
+		const titleApplied = expectedTitle ? waitForSessionName(expectedTitle) : undefined;
+		await session.prompt("replan parser diagnostics");
+		await titleApplied;
+	}
 
 	beforeEach(() => {
 		delete Bun.env.PI_NO_TITLE;

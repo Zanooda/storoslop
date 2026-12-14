@@ -39,17 +39,10 @@ interface HarnessOptions {
 	toolCommands?: boolean;
 }
 
+/** Gate on the session's system-prompt rebuild, reset per harness. */
+const rebuild = { fail: false, calls: 0 };
+
 describe.skip("InteractiveMode plan.defaultOnStartup", () => {
-	let tempDir: TempDir;
-	let authStorage: AuthStorage;
-	let mode: InteractiveMode | undefined;
-	let session: AgentSession | undefined;
-
-	beforeAll(() => {
-		initTheme();
-	});
-
-describe("InteractiveMode plan.defaultOnStartup", () => {
 	let harness: ModeHarness | undefined;
 	let mode: InteractiveMode;
 	let session: AgentSession;

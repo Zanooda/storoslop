@@ -1,9 +1,5 @@
 /**
- * Background self-update (`update.auto`). An interactive launch whose check finds
- * a newer release spawns a detached worker (`__omp_worker_auto_update`) that installs
- * it exactly as `omp update` would, while the launch mirrors progress next to the
- * welcome banner's version. The worker outlives the session, so quitting mid-download
- * never strands a half-run package manager.
+ * Background self-update (`update.auto`).
  *
  * An interactive launch hands its update check to {@link runAutoUpdate}. When
  * the check finds a newer release, the launch spawns a detached worker

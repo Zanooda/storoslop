@@ -171,10 +171,8 @@ describe("AgentSession model switch auth pre-flight", () => {
 		const hasAuthSpy = spyOn(registry, "hasConfiguredAuth").mockReturnValue(false);
 		spies.push(getApiKeySpy, hasAuthSpy);
 
-it("rejects the switch synchronously when no credential is configured, without calling the resolver", async () => {
-	const { session, getApiKey, hasAuth } = setup();
-	hasAuth.mockReturnValue(false);
-	await expect(session.setModel(to)).rejects.toThrow(/No API key/);
-	expect(session.model?.id).toBe(sonnet().id);
-	expect(getApiKey).not.toHaveBeenCalled();
+		await expect(s.setModel(to)).rejects.toThrow(/No API key/);
+		expect(s.model?.id).toBe(from.id);
+		expect(getApiKeySpy).not.toHaveBeenCalled();
+	});
 });

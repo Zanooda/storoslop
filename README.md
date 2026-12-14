@@ -169,7 +169,7 @@ A C binary segfaults: the agent attaches lldb, steps to the bad pointer, reads t
 
 ![storoslop TUI: a live lldb-dap session against a native binary at /tmp/storoslop-native/demo. Adapter=lldb-dap, Status=stopped, Frame=xorshift32, Instruction pointer 0x10000055C, Location demo.c:6:10. Debug scopes and Debug variables cards show locals (x = 57351) and the agent confirms the math: x went from 7 → 57351 (= 7 ^ (7<<13)).](https://omp.sh/clips/dap-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/dap.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/dap.mp4)_
 
 ### 04 · Time-traveling stream rules
 
@@ -177,7 +177,7 @@ Your rules sit dormant until the model goes off-script. A regex match aborts the
 
 ![storoslop TUI: agent reading src.rs and about to write Box::leak when the request aborts (red `Error: Request was aborted`), an amber `⚠ Injecting rule: box-leak` card injects the rule body `Don't reach for Box::leak in production code paths`, and the agent then course-corrects by proposing `Arc<str>` and asking the user to confirm.](https://omp.sh/clips/ttsr-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/ttsr.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/ttsr.mp4)_
 
 ### 05 · First-class subagents
 
@@ -185,7 +185,7 @@ Split a job across workers and get typed results back. task fans out into isolat
 
 ![storoslop TUI showing `task` spawning two subagents `ComponentsExports` and `RoutesExports`, the constraints block requiring an IRC DM between peers, the per-subagent status cards with cost and duration, and a final Findings section listing both exports plus an honest 'IRC coordination note' about a one-sided handshake.](https://omp.sh/clips/irc-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/irc.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/irc.mp4)_
 
 Watch the fan-out while it runs: `Alt+A` opens [Agent Hub](docs/agent-hub.md), where the roster shows current activity and usage for every subagent. Open one to read its live transcript, type a steering message, revive a parked worker, or kill a stuck one without aborting the parent session.
 
@@ -195,7 +195,7 @@ Pair a reviewer model to the 'advisor' role and it reads every turn the main age
 
 ![storoslop TUI: /advisor status shows the advisor running on openai-codex/gpt-5.5; after the main agent scopes a catch to ENOENT instead of swallowing every error, an amber 'Advisor 1 note (concern)' card warns the fix no longer matches the user's literal acceptance criterion.](https://omp.sh/clips/advisor-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/advisor.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/advisor.mp4)_
 
 ### 07 · Hand someone the link, they're in.
 
@@ -203,7 +203,7 @@ _[Watch the capture ↗](https://cdn.stencil.so/omp/clips/advisor.mp4)_
 
 ![storoslop TUI: /collab view prints 'Collab session started!' with an storoslop join command, a my.omp.sh browser link, the note 'Anyone with this link can watch the session but cannot prompt the agent', and a large scannable QR code.](https://omp.sh/clips/collab-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/collab.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/collab.mp4)_
 
 ### 08 · Read a pdf on arxiv, why not?
 
@@ -211,7 +211,7 @@ web_search chains twenty-five ranked providers and hands whatever URLs it finds 
 
 ![storoslop TUI: web_search returns 10 ranked Perplexity sources for inference-time compute scaling, the agent picks an arxiv paper, calls read https://arxiv.org/pdf/2604.10739v1, and summarizes the paper's headline result with real numbers.](https://omp.sh/clips/web-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/web.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/web.mp4)_
 
 ### 09 · Unapologetically native. Even on Windows.
 
@@ -259,7 +259,7 @@ Each merge conflict becomes one URL. The agent writes `@theirs`, `@ours`, or `@b
 
 ![storoslop TUI: ✓ Read src/session.ts (⚠ 1 conflict), then ✓ Write conflict://1 · 1 line with content @theirs, then a confirmation 'Resolved.'](https://omp.sh/clips/conflict-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/conflict.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/conflict.mp4)_
 
 ### 19 · Preview, then accept.
 
@@ -267,7 +267,7 @@ _[Watch the capture ↗](https://cdn.stencil.so/omp/clips/conflict.mp4)_
 
 ![storoslop TUI: ✓ AST Edit: console.log($X) (proposed) 3 replacements · 1 file, then ✓ Accept: 3 replacements in 1 file (AST Edit), followed by 'Applied 3 replacements in src/auth.ts.'](https://omp.sh/clips/codemod-poster.webp)
 
-_[Watch the capture ↗](https://cdn.stencil.so/omp/clips/codemod.mp4)_
+_[Watch the capture ↗](https://omp.sh/clips/codemod.mp4)_
 
 ### 20 · Drives a _real browser_. _Or your Slack?_
 

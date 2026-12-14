@@ -3,7 +3,7 @@
  * wake it, decision reminders are capped (PLAN_MODE_REMINDER_MAX) and reset by either decision tool, and leaving
  * it drops its read-only rules from model context, live and on restore.
  */
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
 import {
 	Agent,
@@ -13,7 +13,7 @@ import {
 	type ToolApproval,
 	type ToolLoadMode,
 } from "@oh-my-pi/pi-agent-core";
-import { createMockModel, type MockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
+import { createMockModel, type MockCall, type MockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import {
 	ModelRegistry,
@@ -144,159 +144,15 @@ async function approve(session: AgentSession, name: string) {
 describe("AgentSession plan-mode convergence", () => {
 	beforeAll(allowUnrestrictedChatProvidersForTest);
 	afterAll(resetChatProviderRestrictionForTest);
-	let tempDir: TempDir;
-	let session: AgentSession | undefined;
-	let authDir: TempDir;
-	let authStorage: AuthStorage;
-	let modelRegistry: ModelRegistry;
-
-	beforeAll(async () => {
-		authDir = TempDir.createSync("@pi-plan-converge-auth-");
-		authStorage = await AuthStorage.create(authDir.join("auth.db"));
-		authStorage.keys.setRuntime("anthropic", "test-key");
-		modelRegistry = new ModelRegistry(authStorage, authDir.join("models.yml"));
-	});
-
-	afterAll(() => {
-		authStorage.close();
-		authDir.removeSync();
-	});
-
-	beforeEach(() => {
-		tempDir = TempDir.createSync("@pi-plan-converge-");
-	});
-
-	afterEach(async () => {
-		try {
-			await session?.dispose();
-		} finally {
-			session = undefined;
-			await tempDir?.remove();
-		}
-	});
-
-	async function createPlanSession(
-		responses: MockResponse[],
-		options?: {
-			advisorResponses?: MockResponse[];
-			sideResponses?: MockResponse[];
-			planYolo?: boolean;
-			initialPlanTools?: string[];
-			toolCommands?: boolean;
-			rebuildGate?: { fail: boolean };
-		},
-	): Promise<PlanHarness> {
-		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
-		if (!model) throw new Error("Expected bundled anthropic model to exist");
-
-		const askTool = makeTool("ask");
-		const writeTool = makeTool("write");
-		const readTool = makeTool("read");
-		const proposeTool = makeProposeTool();
-		const bashTool = makeTool("bash");
-		const toolRegistry = new Map<string, AgentTool>([
-			["ask", askTool],
-			["write", writeTool],
-			["read", readTool],
-			["propose", proposeTool],
-			["bash", bashTool],
-		]);
-		const baseInitialTools = options?.planYolo
-			? options.initialPlanTools?.includes("write")
-				? [readTool, writeTool]
-				: [readTool]
-			: [askTool, writeTool, readTool];
-		// `propose` presents top-level while plan mode is on, and `bash` carries
-		// the tool-command transport, so a discoverable tool mounts only while it
-		// is active in the session.
-		const initialTools = options?.toolCommands
-			? [...baseInitialTools, proposeTool, bashTool]
-			: [...baseInitialTools, proposeTool];
-		const builtInToolNames = options?.toolCommands ? ["ask", "write", "read", "bash"] : ["ask", "write", "read"];
-		const toolCommands: ToolCommandState | undefined = options?.toolCommands
-			? {
-					tools: toolRegistry,
-					mountedNames: new Set<string>(),
-					builtInNames: new Set(["ask", "write", "read", "bash"]),
-					isActive: name => currentAgent?.state.tools.some(tool => tool.name === name) ?? false,
-				}
-			: undefined;
-
-		const mock = createMockModel({ responses });
-		const agent = new Agent({
-			getApiKey: () => "test-key",
-			initialState: {
-				model,
-				systemPrompt: ["Test"],
-				tools: initialTools,
-				messages: [],
-			},
-			streamFn: mock.stream,
-		});
-		const currentAgent = agent;
-
-		let advisorMock: MockModel | undefined;
-		let advisorStreamFn: StreamFn | undefined;
-		if (options?.advisorResponses) {
-			advisorMock = createMockModel({ responses: options.advisorResponses });
-			advisorStreamFn = advisorMock.stream;
-		}
-
-		let sideMock: MockModel | undefined;
-		let sideStreamFn: StreamFn | undefined;
-		if (options?.sideResponses) {
-			sideMock = createMockModel({ responses: options.sideResponses });
-			sideStreamFn = sideMock.stream;
-		}
-
-		const created = new AgentSession({
-			agent,
-			sessionManager: SessionManager.inMemory(),
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"retry.enabled": false,
-			}),
-			modelRegistry,
-			toolRegistry,
-			builtInToolNames,
-			advisorStreamFn,
-			sideStreamFn,
-			planYolo: options?.planYolo ? { target: model } : undefined,
-			toolCommands,
-			rebuildSystemPrompt: options?.rebuildGate
-				? async () => {
-						if (options.rebuildGate?.fail) throw new Error("rebuild failed");
-						return { systemPrompt: ["Test"] };
-					}
-				: undefined,
-		});
-		if (!options?.planYolo) created.setPlanModeState({ enabled: true, planFilePath: "local://PLAN.md" });
-		session = created;
-		return {
-			session: created,
-			mock,
-			advisorMock,
-			sideMock,
-		};
-	}
 
 	// Fork: the advisor role cannot resolve an extension-registered chat model (see
 	// advisor-auto-thinking.test.ts), so this case is skipped rather than deleted.
-	it("T1: an advisor concern does not wake the primary in plan mode", async () => {
-		const harness = await createPlanSession([], {
-			advisorResponses: [
-				{
-					content: [
-						{ type: "toolCall", name: "advise", arguments: { note: "tighten the plan", severity: "concern" } },
-					],
-				},
-			],
+	it("T1/T2: an advisor concern or an idle IRC message does not wake the primary in plan mode", async () => {
+		const { session, mock, advisorMock } = createPlanSession([], {
+			advisorResponses: [call("advise", { note: "tighten the plan", severity: "concern" })],
 		});
-		harness.session.settings.setModelRole("advisor", "anthropic/claude-sonnet-4-5");
-		expect(harness.session.setAdvisorEnabled(true)).toBe(true);
-		const advisor = harness.session.getAdvisorAgent();
-		if (!advisor) throw new Error("Expected advisor agent to be live");
-
+		session.settings.setModelRole("advisor", "anthropic/claude-sonnet-4-5");
+		expect(session.setAdvisorEnabled(true)).toBe(true);
 		const advisor = session.getAdvisorAgent()!;
 		await advisor.prompt("inspect current turn").catch(() => {});
 		await session.waitForIdle();

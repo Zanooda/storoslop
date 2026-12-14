@@ -53,18 +53,28 @@ function fake(
 	};
 }
 
-// This suite asserts the fork's restricted pool (no xAI chat model).
-beforeAll(enforceChatProviderRestrictionForTest);
-afterAll(resetChatProviderRestrictionForTest);
+const answering = (id: SearchProviderId, sources = SOURCES) => fake(id, async () => ({ provider: id, sources }));
 
-describe("web search directive pipeline", () => {
-	afterEach(() => {
-		vi.restoreAllMocks();
-		resetSettingsForTest();
-		for (const authStorage of openAuthStorages.splice(0)) authStorage.close();
+/** The web role on `role` with no fallbacks; `getSearchProvider` resolves the given providers (role included). */
+async function roleChain(role: provider.SearchProvider, others: provider.SearchProvider[] = []) {
+	const config = await Settings.init({ inMemory: true });
+	config.setModelRole("web", `web/${role.id}`);
+	cfgRetryFallbackChains.set(config, { web: [] });
+	const authStorage = createInMemoryAuthStorage();
+	openAuthStorages.push(authStorage);
+	const modelRegistry = new ModelRegistry(authStorage, undefined, { settings: config });
+	const known = [role, ...others];
+	vi.spyOn(provider, "getSearchProvider").mockImplementation(async requested => {
+		const match = known.find(candidate => candidate.id === requested);
+		if (!match) throw new Error(`Unexpected provider: ${requested}`);
+		return match;
 	});
 	return { authStorage, modelRegistry };
 }
+
+// This suite asserts the fork's restricted pool (no xAI chat model).
+beforeAll(enforceChatProviderRestrictionForTest);
+afterAll(resetChatProviderRestrictionForTest);
 
 describe("web search directive pipeline", () => {
 	it("passes the parsed query to the role-selected provider and post-filters ignored constraints", async () => {

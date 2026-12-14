@@ -251,17 +251,19 @@ describe("InteractiveMode plan review rendering", () => {
 		sharedTempDir?.removeSync();
 	});
 
-	beforeEach(() => {
+	/** A fresh interactive mode on a started in-memory terminal: overlays take keys through it. */
+	async function createMode(): Promise<void> {
+		term = createModeTerminal({ columns: 100, rows: 40 });
+		await term.start();
+		mode = new InteractiveMode(session, "test", undefined, undefined, undefined, undefined, term.frame);
+	}
+
+	beforeEach(async () => {
 		tempDir = TempDir.createSync("@pi-plan-review-");
 		const model = modelRegistry.find("storoslop", "slop-v3");
 		if (!model) {
 			throw new Error("Expected slop-v3 to exist in registry");
 		}
-
-	beforeEach(async () => {
-		tempDir = TempDir.createSync("pi-plan-review-");
-		const model = modelRegistry.find("anthropic", SONNET_ID);
-		if (!model) throw new Error("Expected claude-sonnet-4-5 to exist in registry");
 		session = new AgentSession({
 			agent: new Agent({ initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] } }),
 			sessionManager: SessionManager.create(tempDir.path(), tempDir.path()),
@@ -1379,10 +1381,10 @@ describe("InteractiveMode plan review rendering", () => {
 
 		await approve();
 
-		expect(usage).toHaveBeenCalledWith({ contextWindow: executionWindow });
-		expect(review.mock.calls[0]?.[2][2]).toMatchObject({
+		expect(contextSpy).toHaveBeenCalledWith({ contextWindow: executionModel.contextWindow });
+		expect(selector.mock.calls[0]?.[2][2]).toMatchObject({
 			id: "keep",
-			meta: `~${compactNumber(180_000)} / ${compactNumber(executionWindow)}`,
+			meta: `~${compactNumber(tokens)} / ${compactNumber(executionModel.contextWindow)}`,
 		});
 	});
 
@@ -1679,11 +1681,13 @@ describe("InteractiveMode plan review rendering", () => {
 			},
 		);
 
-		await approve();
+		await mode.handlePlanApproval({
+			planFilePath,
+			planExists: true,
+			title: "PLAN",
+		});
 
-		expect(seen.slider?.segments.map(segment => segment.label)).toEqual(tier ? ["default", "slow"] : undefined);
-		expect(session.model?.id).toBe(model);
-		if (auto) expect(session.configuredThinkingLevel()).toBe(AUTO_THINKING);
+		expect(session.model?.id).toBe(planModel.id);
 	});
 
 	it("treats matching-model slider tier as explicit when its thinking differs from the pre-plan thinking", async () => {
@@ -1927,6 +1931,29 @@ describe("InteractiveMode plan review rendering", () => {
 			compactModelId = session.model?.id;
 			return "ok";
 		});
+
+		vi.spyOn(mode, "showPlanReview").mockImplementation(
+			async (_planContent, _title, _options, _dialogOptions, extra?: { slider?: HookSelectorSlider }) => {
+				const slider = extra?.slider;
+				expect(slider).toBeDefined();
+				const defaultIndex = slider!.segments.findIndex(segment => segment.label === "default");
+				expect(defaultIndex).toBeGreaterThanOrEqual(0);
+				// Operator planned on opus but slides execution down to the default tier.
+				slider!.onChange?.(defaultIndex);
+				return "compact";
+			},
+		);
+
+		await mode.handlePlanApproval({
+			planFilePath,
+			planExists: true,
+			title: "PLAN",
+		});
+
+		// Compaction ran on the plan model (defer-restore kept it warm), then the
+		// successful transition ended on the slider-selected default tier.
+		expect(compactModelId).toBe(planModel.id);
+		expect(session.model?.id).toBe(execModel.id);
 	});
 
 	it("cancelled compaction restores the pre-plan model before exiting", async () => {
@@ -1951,26 +1978,30 @@ describe("InteractiveMode plan review rendering", () => {
 		await mode.handlePlanModeCommand();
 		expect(session.model?.id).toBe(planModel.id);
 
-			await approve();
+		vi.spyOn(session, "getContextUsage").mockReturnValue(undefined);
+		vi.spyOn(mode, "showPlanReview").mockResolvedValue("compact");
+		const promptSpy = vi.spyOn(session, "prompt").mockResolvedValue(undefined as never);
 
-			// Plan guidance rides `internalGuidance`, never the public `customInstructions` of the hook (#4359).
-			const [customInstructions, compactMode, , options] = compact.mock.calls[0]!;
-			expect(customInstructions).toBeUndefined();
-			expect(compactMode).toBeUndefined();
-			expect(options?.internalGuidance).toContain(PLAN);
-			// The summary is written for the model execution runs on, not the plan model.
-			expect(options?.readerModel?.id).toBe(SONNET_ID);
-			expect(compactedOn).toBe(OPUS_ID);
-			expect(planRefPinned).toBe(true);
-			expect(flushedOn).toBe(finalModel);
-			expect(session.model?.id).toBe(finalModel);
-			expect(prompt.mock.calls.some(isPlanApprovedCall)).toBe(dispatched);
-			// A dispatched plan carries its reference; after a cancel the next turn injects it fresh.
-			expect(markSent).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-			expect(warning.mock.calls.some(([message]) => message.includes("compaction was cancelled"))).toBe(!dispatched);
-			expect(session.isPlanInternalAbortPending).toBe(false);
-		},
-	);
+		let compactModelId: string | undefined;
+		vi.spyOn(mode, "handleCompactCommand").mockImplementation(async () => {
+			compactModelId = session.model?.id;
+			return "cancelled";
+		});
+
+		await mode.handlePlanApproval({
+			planFilePath,
+			planExists: true,
+			title: "PLAN",
+		});
+
+		// Compaction was attempted on the plan model …
+		expect(compactModelId).toBe(planModel.id);
+		// … and the abort restored the pre-plan model instead of stranding the
+		// session on the plan model.
+		expect(session.model?.id).toBe(prePlanModel.id);
+		// The synthetic plan-approved prompt is still skipped on cancel.
+		expect(promptSpy.mock.calls.some(isPlanApprovedCall)).toBe(false);
+	});
 
 	it("executes on the pre-plan model when approve-and-compact finds nothing to compact", async () => {
 		await enterPlanMode({ default: SONNET, plan: OPUS });
@@ -2029,10 +2060,16 @@ describe("InteractiveMode plan review rendering", () => {
 			return "ok";
 		});
 
-		await approve();
+		await mode.handlePlanApproval({
+			planFilePath,
+			planExists: true,
+			title: "PLAN",
+		});
 
-		expect(session.isPlanInternalAbortPending).toBe(false);
-		expect(showError).toHaveBeenCalledWith(expect.stringContaining("synthetic compaction failure"));
+		expect(hookWasFunction).toBe(true);
+		// By the time the queue flushes, the session is already on the pre-plan model.
+		expect(modelAtFlushTime).toBe(prePlanModel.id);
+		expect(session.model?.id).toBe(prePlanModel.id);
 	});
 
 	it.each(["execute", "keep"])("re-enters plan mode on the approved artifact after %s", async choice => {
@@ -2088,14 +2125,15 @@ describe("InteractiveMode plan review rendering", () => {
 		const prompt = stubPrompt();
 		const warning = vi.spyOn(mode, "showWarning");
 
-		await mode.handlePlanApproval({
-			planFilePath,
-			planExists: true,
-			title: "AUTOSAVE",
-		});
+		await approve("AUTOSAVE");
 
-		expect(promptSpy.mock.calls.some(isPlanApprovedCall)).toBe(true);
-		expect(warning).toHaveBeenCalledWith(expect.stringContaining("Failed to autosave plan"));
+		expect(prompt.mock.calls.some(isPlanApprovedCall)).toBe(true);
+		if (blocked) {
+			expect(warning).toHaveBeenCalledWith(expect.stringContaining("Failed to autosave plan"));
+		} else {
+			const saved = path.join(tempDir.path(), ".storoslop", "plans", "AUTOSAVE_PLAN.md");
+			expect(await Bun.file(saved).text()).toBe("# Plan\n\nAutosave me.");
+		}
 	});
 
 	it("Approve and compact context: ok outcome dispatches plan-approved after compaction", async () => {
@@ -2213,15 +2251,6 @@ describe("InteractiveMode plan review rendering", () => {
 		expect(markSentSpy).not.toHaveBeenCalled();
 		// And — the contract — the plan-approved synthetic prompt was NOT dispatched.
 		expect(promptSpy.mock.calls.some(isPlanApprovedCall)).toBe(false);
-	});
-
-		expect(prompt.mock.calls.some(isPlanApprovedCall)).toBe(true);
-		if (blocked) {
-			expect(warning).toHaveBeenCalledWith(expect.stringContaining("Failed to autosave plan"));
-		} else {
-			const saved = path.join(tempDir.path(), ".storoslop", "plans", "AUTOSAVE_PLAN.md");
-			expect(await Bun.file(saved).text()).toBe("# Plan\n\nAutosave me.");
-		}
 	});
 
 	describe("openPlanReview (manual /plan-review)", () => {
