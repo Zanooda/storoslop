@@ -2,15 +2,12 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
 ### Changed
 
 - storoslop now uses append-only context so prompt caches stay warm, and its bundled `deepseek-v4.1-flash` pricing is synced to $0.15 input, $0.60 output and $0.003 cached-read per million tokens
 
-## [1.4.1] - 2026-11-22
-
-### Changed
-
-- Updated the storoslop `deepseek-v4.1-flash` price to $0.15 input, $0.60 output and $0.003 cached-read per million tokens
 ## [19.6.1] - 2026-12-14
 
 ### Fixed
@@ -2941,69 +2938,10 @@
 
 - Removed the runtime enrichment layer: `enrichModelThinking` (and its non-enumerable memo-slot cache), `refreshModelThinking`, `modelOmitsReasoningEffort`, and the `model-thinking` re-exports of generator-only policies. Thinking metadata is resolved exactly once inside `buildModel`; runtime helpers (`getSupportedEfforts`, `clampThinkingLevelForModel`, `requireSupportedEffort`, the effort mappers) are pure field reads.
 
-## [1.3.8] - 2026-11-04
-
-### Added
-
-- Adopted upstream `33ea58aa7d` (`18.16.0`) model catalog wholesale, with the fork's `storoslop/deepseek-v4.1-flash` seed merged at read time so single-provider setups keep working
-- Added Scaleway Generative APIs (12 serverless chat models, glm-5.3 default), Mistral Vibe browser sign-in, and Factory Droid's droid 1.1.0 models with dated credit rates
+## [1.4.1] - 2026-11-22
 
 ### Changed
 
-- GPT-3.5 and GPT-4 resolve the `cl100k` tokenizer, and catalog models drive native-tokenizer context estimates instead of a bytes-per-token guess
-- Upstream `a536558dc2` integration (958 commits): adopted the `keep-bundled-names` attribute, the `gpt-image` family split, Vertex 1h prompt-cache retention, and the `sambanova` provider; the runtime registry stays single-provider over the bundled storoslop seed.
-- Added the `tool-name-prefix` compat axis for Responses hosts that reject requests declaring certain exact tool names; Muse Code sets it to `_` ([#17435](https://github.com/can1357/oh-my-pi/issues/17435), [#17515](https://github.com/can1357/oh-my-pi/pull/17515) by [@harshav167](https://github.com/harshav167), continued in [#18053](https://github.com/can1357/oh-my-pi/pull/18053) by [@abilliontokens](https://github.com/abilliontokens))
-- Added the `supports-message-threads` compat axis (`supportsMessageThreads`), enabled for Claude 4.5 and newer on the first-party Anthropic provider
-- Added a standard Responses WebSocket capability rule for explicit opt-in through OMP settings or SDK preferences, disabled by default ([#17354](https://github.com/can1357/oh-my-pi/pull/17354) by [@TatsukiMeng](https://github.com/TatsukiMeng))
-- Added Factory Droid Gemini 4 Argon, listed on Global inference once the account's feature flag enables it ([#17861](https://github.com/can1357/oh-my-pi/pull/17861) by [@will-bogusz](https://github.com/will-bogusz))
-- Added Muse Spark 1.3 to Factory Droid for accounts with Factory's `muse_spark_1_3` flag, on the Global region only: requests go over Responses to Factory's Vertex upstream with low to xhigh effort, and later turns omit the earlier turns' encrypted reasoning as Droid does ([#17862](https://github.com/can1357/oh-my-pi/pull/17862) by [@will-bogusz](https://github.com/will-bogusz))
-- Added a `balanced` delegation bias between `eager` and `restrained`; models without a `delegation-bias` rule now resolve to it instead of `eager`
+- Updated the storoslop `deepseek-v4.1-flash` price to $0.15 input, $0.60 output and $0.003 cached-read per million tokens
 
-## [1.3.7] - 2026-10-16
-
-### Added
-
-- Added the `supports-message-threads` compat axis (`supportsMessageThreads`), enabled for Claude 4.5 and newer on the first-party Anthropic provider
-- Added a standard Responses WebSocket capability rule for explicit opt-in through OMP settings or SDK preferences, disabled by default ([#17354](https://github.com/can1357/oh-my-pi/pull/17354) by [@TatsukiMeng](https://github.com/TatsukiMeng))
-
-## [1.3.1] - 2026-09-22
-
-### Added
-
-- Merged upstream [oh-my-pi](https://github.com/can1357/oh-my-pi) `main` `3ed46dceae` (2026-09-21): added the DeepInfra, LiteLLM, Qwen Portal, SiliconFlow and SiliconFlow-CN providers plus Gemini 3.8 Flash, the `typesafe` and `stencil` auth providers, OpenRouter embedding/reranking/video/speech rows, model-kind and grounded-search capability metadata, and native judge-model discovery; provider catalog entries (default model, env keys, discovery wiring) now live in `src/compat/rules/providers/<id>.kdl` and compile into `rules.json`. The bundled storoslop roster and its `providers/storoslop.kdl` wire contract are unchanged by the merge.
-
-### Fixed
-
-- OpenCode Go's DeepSeek Flash lanes (`deepseek-flash`, `deepseek-v4.1-flash`) now declare image input. The gateway serves them with vision despite the IDs carrying no vision suffix, so the class-wide `strip-image-input` rule was dropping attachments the endpoint reads; the modality is declared too, since live discovery seeds these lanes text-only ([#11774](https://github.com/can1357/oh-my-pi/pull/11774) by [@STRML](https://github.com/STRML)).
-- DeepSeek V4.1 Flash requests now honor the documented 384K output maximum instead of being capped at 64K ([#11769](https://github.com/can1357/oh-my-pi/issues/11769)).
-- Fixed the first-party `deepseek-flash` alias missing the V4.1 Flash wire contract: it now sends `max_tokens` with `reasoning_content` and replays reasoning and assistant content on tool calls with no tool choice ([#11799](https://github.com/can1357/oh-my-pi/pull/11799) by [@brit](https://github.com/brit)).
-
-## [1.3.0] - 2026-09-11
-
-### Added
-
-- Merged upstream [oh-my-pi](https://github.com/can1357/oh-my-pi) `main` `8d01d3b790` (2026-09-11): Command Code provider, DeepSeek V4.1 Flash on OpenRouter, DeepSeek peak/off-peak scheduled pricing, rule-driven neutral upgrades with reference-fill opt-out, and `compat.stripImageInput` accepted in `models.yml`. The bundled storoslop roster and its `providers/storoslop.kdl` wire contract are unchanged by the merge.
-
-### Changed
-
-- Replaced the bundled `storoslop/glm-5.3-flash` model with `storoslop/deepseek-v4.1-flash` (1M-token context, 131,072-token output, text + image input, $0.14/$0.28 per 1M input/output tokens, $0.028 cache read). The gateway serves it behind vLLM (`--enable-auto-tool-choice --tool-call-parser deepseek_v41`): thinking levels are `low`/`high`/`xhigh`/`max` (default `high`; `minimal`/`medium` remap onto the nearest rung, thinking-off sends `reasoning_effort: "none"`), reasoning round-trips in the `reasoning` field, output is capped via `max_tokens`, and `tool_choice` no longer disables reasoning. The `providers/storoslop.kdl` compat rule now targets the `deepseek`/`flash` lineage and re-enables image input that the class default strips.
-
-## [1.2.3] - 2026-09-07
-
-### Added
-
-- Merged upstream [oh-my-pi](https://github.com/can1357/oh-my-pi) `main` `a1b254047d` (2026-09-07): provider authentication moved to a declarative KDL registry (`rules/auth/*.kdl`, compiled into `rules.json`), with the fork-private `auth/storoslop.kdl` login rule replacing the TypeScript `storoslopProvider` definition. The bundled storoslop glm-5.3-flash roster and its effort-remap wire contract are unchanged.
-
-### Changed
-
-- The bundled `storoslop/glm-5.3-flash` model now defaults to `high` thinking effort instead of `max`.
-
-## [1.2.0] - 2026-08-31
-
-### Added
-
-- Merged upstream `65f79e76`: KDL compat rule tree (`src/compat/rules/`) with compiled `rules.json`, the native `cline-pass` provider, `discovery.injectV1` for `openai-models-list`, and the Yolo-Auto provider (from the earlier `b4e8e856` integration) — on the `1.1.7` fork lineage.
-
-## [1.1.3] - 2026-08-21
-
-- Integrated upstream v17.4.1 into the fork: Codex workspace data-residency helpers, `tool_mode`/`tokenizer` catalog metadata, and subscription pricing `cost.longContext` tiers.
+Older entries are archived in [packages/catalog/CHANGELOG.md@2112a825b08e](https://github.com/can1357/oh-my-pi/blob/2112a825b08e9932d04719eb2958ffbd3227c81f/packages/catalog/CHANGELOG.md).
