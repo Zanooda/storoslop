@@ -21,7 +21,6 @@ import {
 } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
-import { cfgDefaultThinkingLevel } from "@oh-my-pi/pi-coding-agent/session/settings";
 
 describe.skip("AgentSession role model thinking behavior", () => {
 	let tempDir: TempDir;

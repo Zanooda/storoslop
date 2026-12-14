@@ -42,7 +42,7 @@ async function writeOmpPluginAgent(home: string): Promise<void> {
 	const pluginRoot = path.join(userPluginsRoot, "node_modules", "loom");
 	await Bun.write(
 		path.join(pluginRoot, "package.json"),
-		JSON.stringify({ name: "loom", version: "1.0.0", storoslop: { version: "1.0.0" } }),
+		JSON.stringify({ name: "loom", version: "1.0.0", omp: { version: "1.0.0" } }),
 	);
 	await Bun.write(
 		path.join(userPluginsRoot, "package.json"),
@@ -58,15 +58,15 @@ async function writeOmpPluginAgent(home: string): Promise<void> {
 // Register an storoslop-installed marketplace plugin via the storoslop plugin registry
 // (`~/.storoslop/plugins/installed_plugins.json`), the path listClaudePluginRoots
 // reads as origin "storoslop" — distinct from the node_modules path above. `manifest`
-// controls the declared plugin dialect: `.storoslop-plugin/plugin.json` (storoslop-native),
-// `.claude-plugin/plugin.json` (Claude Code), `both` (storoslop wins by precedence),
+// controls the declared plugin dialect: `.omp-plugin/plugin.json` (OMP-native),
+// `.claude-plugin/plugin.json` (Claude Code), `both` (OMP wins by precedence),
 // or `none` (bare directory).
 async function writeOmpMarketplacePlugin(
 	home: string,
 	options: {
 		agentName: string;
 		model: string;
-		manifest: "storoslop" | "claude" | "both" | "none";
+		manifest: "omp" | "claude" | "both" | "none";
 		tools?: string;
 		skills?: string;
 	},
@@ -74,7 +74,7 @@ async function writeOmpMarketplacePlugin(
 	const pluginRoot = path.join(home, "marketplace-cache", options.agentName);
 	const { agentName, manifest, model, tools, skills } = options;
 	await writeAgent(pluginRoot, agentName, markdown(agentName, "Plugin probe.", "body", model, tools, skills));
-	for (const dialect of ["storoslop", "claude"]) {
+	for (const dialect of ["omp", "claude"]) {
 		if (manifest === dialect || manifest === "both") {
 			await Bun.write(
 				path.join(pluginRoot, `.${dialect}-plugin`, "plugin.json"),
@@ -317,7 +317,7 @@ describe("discoverAgents", () => {
 			expectedSkills: undefined,
 		},
 		{
-			manifest: "storoslop",
+			manifest: "omp",
 			expectedModel: ["@advisor", "@smol"],
 			expectedTools: ["read", "WebFetch", "TodoWrite", "AskUserQuestion", "MultiEdit", "Agent"],
 			expectedSkills: skillsAllowlist,

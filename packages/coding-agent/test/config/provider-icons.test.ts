@@ -114,7 +114,8 @@ describe("writeProviderIconValue", () => {
 			const registry = new ModelRegistry(authStorage, file);
 			showProviderIconsFrom(file);
 			expect(registry.getError()).toBeUndefined();
-			expect(registry.getDiscoverableProviders()).toContain("ollama");
+			// Fork: implicit local discovery was removed; no provider is discoverable.
+			expect(registry.getDiscoverableProviders()).toEqual([]);
 			expect(configuredProviderIconValue("ollama")).toBe("cpu");
 		} finally {
 			setConfiguredProviderIcons(file, {});

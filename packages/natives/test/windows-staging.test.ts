@@ -89,8 +89,19 @@ describe("windows native addon staging", () => {
 
 	it("removes only older version directories after the current native version loads", async () => {
 		const nativesDir = tempDir("omp-natives-cache-");
-		const futureVersion = `${Number.parseInt(packageJson.version, 10) + 1}.0.0`;
-		const [staleVersion, freshVersion] = ["15.10.11", "15.10.12"];
+		const [currentMajor, currentMinor, currentPatch] = packageJson.version.split(".").map(Number);
+		const futureVersion = `${currentMajor + 1}.0.0`;
+		// Older cousins of the loaded package version — must exist for the current
+		// lineage regardless of whether the fork tracks 1.x or upstream's 17.x, so
+		// both are strictly older than `packageJson.version`. Step down through
+		// minor/major when patch is already 0 (e.g. 1.3.0), otherwise clamping
+		// the patch would collapse both onto the current version.
+		const olderVersion = ([major, minor, patch]: readonly [number, number, number]): [number, number, number] =>
+			patch > 0 ? [major, minor, patch - 1] : minor > 0 ? [major, minor - 1, 99] : [major - 1, 99, 99];
+		const freshParts = olderVersion([currentMajor, currentMinor, currentPatch]);
+		const staleParts = olderVersion(freshParts);
+		const staleVersion = staleParts.join(".");
+		const freshVersion = freshParts.join(".");
 		for (const dir of [staleVersion, freshVersion, packageJson.version, futureVersion, "not-a-version"]) {
 			await fs.mkdir(path.join(nativesDir, dir));
 		}

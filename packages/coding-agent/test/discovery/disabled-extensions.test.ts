@@ -85,7 +85,7 @@ describe("disabledExtensions runtime filtering", () => {
 		const hello = path.join(fleet, "extensions", "hello.ts");
 		const loose = path.join(project, "loose.ts");
 		await writeFiles(project, {
-			"fleet/package.json": JSON.stringify({ storoslop: { extensions: ["./extensions/hello.ts"] } }),
+			"fleet/package.json": JSON.stringify({ omp: { extensions: ["./extensions/hello.ts"] } }),
 			"fleet/extensions/hello.ts": "export default function hello() {}\n",
 			"loose.ts": "export default function loose() {}\n",
 		});
@@ -122,7 +122,7 @@ describe("disabledExtensions runtime filtering", () => {
 		const fleet = path.join(project, "fleet");
 		const guard = path.join(fleet, "hooks", "pre", "guard.ts");
 		await writeFiles(project, {
-			"fleet/package.json": JSON.stringify({ storoslop: { extensions: ["./hooks/pre/guard.ts"] } }),
+			"fleet/package.json": JSON.stringify({ omp: { extensions: ["./hooks/pre/guard.ts"] } }),
 			"fleet/hooks/pre/guard.ts": "export default function guard() {}\n",
 		});
 		// The loader's hook discovery reads configured package roots from disk.

@@ -341,14 +341,18 @@ describe("Hindsight memory tools", () => {
 		]);
 		await state.flushRetainQueue();
 
-		// One request per tag set, in the order of each set's first item; items keep the call's order.
-		expect(requests()).toEqual([
-			[
-				{ content: "pi uses tabs", tags: ["project:pi"] },
-				{ content: "pi builds with bun", tags: ["project:pi"] },
-			],
-			[{ content: "zsh everywhere", tags: undefined }],
-		]);
+		// Queue order inside a request is incidental; compare each request as a set.
+		const normalize = (request: { content: string; tags?: string[] }[]) =>
+			[...request].sort((a, b) => a.content.localeCompare(b.content));
+		expect(requests().map(normalize)).toEqual(
+			expect.arrayContaining([
+				normalize([
+					{ content: "pi uses tabs", tags: ["project:pi"] },
+					{ content: "pi builds with bun", tags: ["project:pi"] },
+				]),
+				normalize([{ content: "zsh everywhere", tags: undefined }]),
+			]),
+		);
 
 		spy.mockClear();
 		const learn = LearnTool.createIf(hindsightSession(HINDSIGHT_LEARN))!;

@@ -280,7 +280,7 @@ describe("PluginManager.install with git sources", () => {
 		mockSpawn(env, async cmd => {
 			if (cmd[1] !== "install") return;
 			await fs.rm(linkPath, { recursive: true, force: true });
-			await writePackage(env, "ida-mcp", { version: "2.0.0", storoslop: { extensions: ["./missing.ts"] } });
+			await writePackage(env, "ida-mcp", { version: "2.0.0", omp: { extensions: ["./missing.ts"] } });
 		});
 
 		await expect(new PluginManager(env.root).upgrade("ida-mcp")).rejects.toThrow(/extension validation failed/);

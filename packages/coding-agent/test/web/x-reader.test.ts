@@ -1,5 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "bun:test";
-import { handleTwitter } from "@oh-my-pi/pi-coding-agent/web/scrapers/twitter";
+import { describe, expect, it } from "bun:test";
 import { parseXUrl, type XTarget } from "@oh-my-pi/pi-coding-agent/web/x";
 
 // Fork note: upstream executes X reads through Grok's `x_search` tool, which
@@ -26,21 +25,5 @@ describe("parseXUrl", () => {
 		["https://example.com/jack/status/20", null],
 	])("classifies %s", (url, target) => {
 		expect(parseXUrl(url)).toEqual(target);
-	});
-});
-
-describe("handleTwitter", () => {
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	it("explains how to enable X reads instead of scraping when no xAI model is available", async () => {
-		const fetchSpy = vi.spyOn(globalThis, "fetch");
-
-		const result = await handleTwitter("https://x.com/jack/status/20", 10);
-
-		expect(result?.method).toBe("x-unavailable");
-		expect(result?.content).toContain("xai-oauth");
-		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 });

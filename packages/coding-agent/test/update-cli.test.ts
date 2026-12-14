@@ -58,7 +58,7 @@ const npmSupportsReleaseAge = (() => {
 // CLI module without booting the full app.
 beforeAll(async () => {
 	const loadedTheme = await getThemeByName("dark");
-	if (loadedTheme) setThemeInstance(loadedTheme);
+	if (loadedTheme) setCurrentTheme(loadedTheme);
 });
 
 const tempDirs: string[] = [];

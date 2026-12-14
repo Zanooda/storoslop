@@ -27,6 +27,10 @@ import { logger, removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
 beforeAll(enforceChatProviderRestrictionForTest);
 afterAll(resetChatProviderRestrictionForTest);
 
+// This file asserts the fork's single-provider policy itself.
+beforeAll(enforceChatProviderRestrictionForTest);
+afterAll(resetChatProviderRestrictionForTest);
+
 describe("ModelRegistry runtime provider registration", () => {
 	let tempDir: string;
 	let modelsJsonPath: string;
@@ -169,6 +173,31 @@ describe("ModelRegistry runtime provider registration", () => {
 		);
 		expect(getCustomApi("custom-atomic-api")).toBeUndefined();
 		expect(getProviderModels(registry, "anthropic")).toHaveLength(anthropicCount);
+	});
+
+	test("an extension-registered chat model never enters the all-kind pool", () => {
+		registry.registerProvider(
+			"my-gateway",
+			{
+				baseUrl: "https://gateway.example.com/v1",
+				apiKey: "RUNTIME_KEY",
+				api: "openai-completions",
+				models: [
+					{ ...baseModel, id: "gpt-5-runtime" },
+					{ ...baseModel, id: "gpt-image-2", api: "openai-images", kind: "image" },
+				],
+			},
+			"ext://runtime",
+		);
+		const isGatewayImage = (model: Model<Api>) => model.provider === "my-gateway" && model.id === "gpt-image-2";
+		const isGatewayChat = (model: Model<Api>) => model.provider === "my-gateway" && model.id === "gpt-5-runtime";
+
+		// The runner-kind surface survives `kind === "all"`…
+		expect(registry.getAvailable("all").some(isGatewayImage)).toBe(true);
+		// …but the extension's chat row is dropped, so a chat role — which reads
+		// `getAvailable("all")` through `roleCandidatePool` — can never resolve to it.
+		expect(registry.getAvailable("all").some(isGatewayChat)).toBe(false);
+		expect(registry.getAvailable("chat").some(isGatewayChat)).toBe(false);
 	});
 
 	test("runtime models, their fields, API keys and custom APIs survive offline and online refresh", async () => {
@@ -925,7 +954,9 @@ describe("ModelRegistry runtime provider registration", () => {
 		}
 	});
 
-	test("an authenticated projected literal @smol wins over the configured role before a full catalog read", async () => {
+	// Fork: extension-registered chat models never enter the chat role pool, so a
+	// projected `@smol` literal cannot resolve through a runtime provider.
+	test.skip("an authenticated projected literal @smol wins over the configured role before a full catalog read", async () => {
 		const provider = "projecting-provider";
 		await project(provider, models =>
 			models.map(model => (model.provider === provider ? { ...model, id: "@smol" } : model)),

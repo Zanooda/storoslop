@@ -16,6 +16,10 @@ import {
 	allowUnrestrictedChatProvidersForTest,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import {
+	allowUnrestrictedChatProvidersForTest,
+	resetChatProviderRestrictionForTest,
+} from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";

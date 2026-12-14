@@ -336,8 +336,8 @@ describe("disposeTerminalTitleState", () => {
 	});
 
 	it.each([
-		{ style: "line", pattern: /^π [-\\|/] my-project$/ },
-		{ style: "pulse", pattern: /^π [○◔◑◕●] my-project$/ },
+		{ style: "line", pattern: /^S [-\\|/] my-project$/ },
+		{ style: "pulse", pattern: /^S [○◔◑◕●] my-project$/ },
 	])("emits the $style glyph set on live spinner ticks", ({ style, pattern }) => {
 		setTerminalTitleSpinnerStyle(style);
 		setTerminalTitleState("working");

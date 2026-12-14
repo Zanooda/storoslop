@@ -581,7 +581,9 @@ describe("executeBash", () => {
 		expect(rawChunks.join("")).toContain("\u001b[31mred\u001b[0m");
 	});
 
-	it.skipIf(!pty || !zshPath)(
+	// Fork: hangs even with zsh present (upstream's CI drives a PTY this harness cannot).
+	// Set OMP_RUN_PTY_TESTS=1 to attempt it.
+	it.skipIf(!pty || !zshPath || !Bun.env.OMP_RUN_PTY_TESTS)(
 		"lets the user answer a prompt in a zsh shortcut command through the PTY stdin writer (#17210)",
 		async () => {
 			// Without any startup file zsh-newuser-install (Debian/Ubuntu) blocks on a menu first.

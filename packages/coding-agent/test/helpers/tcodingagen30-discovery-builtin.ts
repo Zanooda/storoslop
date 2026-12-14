@@ -55,7 +55,7 @@ export function useDiscoveryDirs(prefix: string, { isolateHome = true, settings 
 			process.env.HOME = dirs.home;
 			vi.spyOn(os, "homedir").mockReturnValue(dirs.home);
 		}
-		setAgentDir(path.join(dirs.home, ".omp", "agent"));
+		setAgentDir(path.join(dirs.home, ".storoslop", "agent"));
 		if (settings)
 			releaseSettings = initializeWithSettings(await Settings.init({ inMemory: true, cwd: dirs.project }));
 		// Settings init probes the project; drop what it cached so files written by the test are seen.

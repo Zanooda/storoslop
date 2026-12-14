@@ -49,7 +49,7 @@ describe("plugin config", () => {
 		const installPath = marketplace || scope === "project" ? temp.join("cache", scope, name) : pkg;
 		await Bun.write(
 			path.join(installPath, "package.json"),
-			JSON.stringify({ name, version, storoslop: { version, ...manifest } }),
+			JSON.stringify({ name, version, omp: { version, ...manifest } }),
 		);
 		if (pkg !== installPath) {
 			await fs.mkdir(path.dirname(pkg), { recursive: true });

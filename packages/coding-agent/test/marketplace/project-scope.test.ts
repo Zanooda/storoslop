@@ -137,7 +137,7 @@ describe("project registry resolution", () => {
 		);
 		await Bun.write(
 			path.join(pluginDir, "package.json"),
-			JSON.stringify({ name: "storoslop-project-agent", version: "1.0.0", storoslop: { tools: "tools" } }),
+			JSON.stringify({ name: "storoslop-project-agent", version: "1.0.0", omp: { tools: "tools" } }),
 		);
 		mockHome(home);
 		vi.spyOn(piUtils, "getAgentDir").mockReturnValue(path.join(home, ".storoslop", "agent"));

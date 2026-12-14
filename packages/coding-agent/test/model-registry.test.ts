@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -38,6 +38,9 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const SONNET = "anthropic/claude-sonnet-4.6";
 const OPUS = "anthropic/claude-opus-4.6";
 const PROFILE_ARN = "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/company-opus-48";
+
+beforeAll(enforceChatProviderRestrictionForTest);
+afterAll(resetChatProviderRestrictionForTest);
 
 type Providers = Record<string, unknown>;
 type RegistryOptions = { fetch?: FetchImpl; settings?: Settings; cacheDbPath?: string };
@@ -1599,7 +1602,8 @@ describe("ModelRegistry", () => {
 			expect(enabled.find("github-copilot", bundled.id)?.id).toBe(bundled.id);
 			expect(await enabled.getApiKey(bundled)).toBeDefined();
 			expect(await enabled.getApiKeyForProvider("github-copilot")).toBeDefined();
-			expect(enabled.getDiscoverableProviders()).toContain("ollama");
+			// Fork: implicit local discovery was removed; no provider is discoverable.
+			expect(enabled.getDiscoverableProviders()).toEqual([]);
 		});
 
 		test("refresh skips discovery probes for disabled local providers", async () => {

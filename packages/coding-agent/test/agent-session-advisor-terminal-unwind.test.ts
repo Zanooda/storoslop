@@ -16,6 +16,8 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 
 beforeAll(allowUnrestrictedChatProvidersForTest);
 afterAll(resetChatProviderRestrictionForTest);
+beforeAll(allowUnrestrictedChatProvidersForTest);
+afterAll(resetChatProviderRestrictionForTest);
 
 const boundaryToolSchema = type({});
 type BoundaryTool = AgentTool<typeof boundaryToolSchema, undefined>;

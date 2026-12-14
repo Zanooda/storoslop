@@ -131,7 +131,7 @@ describe("MarketplaceManager", () => {
 			"plugins/hello-plugin/package.json": {
 				name: "hello-plugin",
 				version: "1.0.0",
-				storoslop: { extensions: ["./extensions"] },
+				omp: { extensions: ["./extensions"] },
 			},
 			"plugins/hello-plugin/extensions/index.ts": "export default {};\n",
 		});

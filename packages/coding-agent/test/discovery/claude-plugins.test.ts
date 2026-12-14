@@ -70,7 +70,7 @@ describe("listClaudePluginRoots", () => {
 				version: "2.0.0",
 				path: "/path/to/v2",
 				scope: "user",
-				origin: "storoslop",
+				origin: "omp",
 			},
 			expect.objectContaining({ id: "multi@market", version: "1.0.0", scope: "project" }),
 			expect.objectContaining({ id: "no-scope@market", scope: "user" }),
@@ -137,7 +137,7 @@ describe("listClaudePluginRoots", () => {
 		expect(skills.all.find(skill => skill.name === "claude-demo")).toBeUndefined();
 	});
 
-	test.each([".claude-plugin", ".storoslop-plugin"])(
+	test.each([".claude-plugin", ".omp-plugin"])(
 		"marketplace-root %s entry limits shared skills to declared paths",
 		async catalogDir => {
 			const pluginPath = path.join(ctx.home, "plugins", "anthropic-skills");

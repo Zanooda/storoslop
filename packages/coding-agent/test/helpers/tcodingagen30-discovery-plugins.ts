@@ -31,7 +31,7 @@ export function useTempHome(prefix: string): { readonly home: string } {
 		process.env.HOME = state.home;
 		process.env.USERPROFILE = state.home;
 		vi.spyOn(os, "homedir").mockReturnValue(state.home);
-		setAgentDir(path.join(state.home, ".omp", "agent"));
+		setAgentDir(path.join(state.home, ".storoslop", "agent"));
 		enableProvider("claude-plugins");
 	});
 	afterEach(async () => {

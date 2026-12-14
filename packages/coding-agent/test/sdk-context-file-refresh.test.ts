@@ -5,6 +5,7 @@ import { cfgAdvisorEnabled } from "@oh-my-pi/pi-coding-agent/advisor/settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { initializeWithSettings } from "@oh-my-pi/pi-coding-agent/discovery";
 import { cfgDisabledExtensionList } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
+import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
@@ -95,7 +96,7 @@ describe("context-file prompt refresh", () => {
 		await Bun.write(kit.dir.join("AGENTS.md"), INITIAL_CONTEXT);
 		const settings = Settings.isolated({});
 		cfgAdvisorEnabled.set(settings, true);
-		settings.setModelRole("advisor", "openai/gpt-4o-mini");
+		settings.setModelRole("advisor", "storoslop/deepseek-v4-flash");
 		const session = await start(settings);
 		const advisorPrompt = () => session.getAdvisorAgent()?.state.systemPrompt.join("\n") ?? "";
 		expect(session.isAdvisorActive()).toBe(true);

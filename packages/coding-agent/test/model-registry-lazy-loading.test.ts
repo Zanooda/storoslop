@@ -393,6 +393,8 @@ describe("ModelRegistry lazy bundled composition", () => {
 			);
 			return new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml"));
 		};
+		const forkModel = (models: readonly Model<Api>[]) =>
+			models.find(model => model.provider === "storoslop" && model.id === "deepseek-v4-flash");
 
 		const findFirstRegistry = await createRegistry("find-first");
 		const foundBeforeAll = findFirstRegistry.find("storoslop", "deepseek-v4-flash");

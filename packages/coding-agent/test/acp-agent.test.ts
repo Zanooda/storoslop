@@ -1397,9 +1397,9 @@ describe("ACP agent", () => {
 		const harness = await createHarness();
 		const other = path.join(harness.cwdA, "other");
 		const target = path.join(harness.cwdB, "fleet");
-		await Bun.write(path.join(other, "package.json"), JSON.stringify({ storoslop: { extensions: ["./wrong.ts"] } }));
+		await Bun.write(path.join(other, "package.json"), JSON.stringify({ omp: { extensions: ["./wrong.ts"] } }));
 		await Bun.write(path.join(other, "wrong.ts"), "export default function wrong() {}\n");
-		await Bun.write(path.join(target, "package.json"), JSON.stringify({ storoslop: { extensions: ["./hello.ts"] } }));
+		await Bun.write(path.join(target, "package.json"), JSON.stringify({ omp: { extensions: ["./hello.ts"] } }));
 		await Bun.write(path.join(target, "hello.ts"), "export default function hello() {}\n");
 		await Bun.write(path.join(harness.cwdA, ".storoslop", "config.yml"), "extensions:\n  - ./other\n");
 		await Bun.write(

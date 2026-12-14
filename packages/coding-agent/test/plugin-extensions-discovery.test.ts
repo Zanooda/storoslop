@@ -50,7 +50,7 @@ describe("plugin extension discovery", () => {
 
 	async function install(
 		name: string,
-		key: "pi" | "storoslop",
+		key: "pi" | "omp",
 		entry: string,
 		files: Record<string, string>,
 		imports?: Record<string, unknown>,
@@ -82,7 +82,7 @@ describe("plugin extension discovery", () => {
 
 	it("loads an installed storoslop extension whose detached API methods retain their receiver", async () => {
 		const entry = "dist/extension.ts";
-		const dir = await install("@demo/plugin", "storoslop", `./${entry}`, {
+		const dir = await install("@demo/plugin", "omp", `./${entry}`, {
 			[entry]: `export default function(pi) {
 				const { on, events: { on: listen, emit, clear } } = pi;
 				on("auto_compaction_start", () => {});
@@ -231,7 +231,7 @@ describe("plugin extension discovery", () => {
 				[`${feature}/package.json`]: JSON.stringify({
 					name: "feature-ext",
 					version: "1.0.0",
-					storoslop: { extensions: ["./dist/real-ext.ts"] },
+					omp: { extensions: ["./dist/real-ext.ts"] },
 				}),
 				[`${feature}/index.ts`]: named("decoy"),
 				...(exists ? { [real]: named("manifest") } : {}),
@@ -245,7 +245,7 @@ describe("plugin extension discovery", () => {
 
 	it("skips .d.ts files while scanning a flat extensions directory", async () => {
 		const file = "extensions/ext.js";
-		const dir = await install("dts-plugin", "storoslop", "./extensions", {
+		const dir = await install("dts-plugin", "omp", "./extensions", {
 			[file]: named("javascript"),
 			"extensions/ext.d.ts": "export default function (pi: unknown): void;",
 		});
