@@ -11,6 +11,7 @@ import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type {
 	BusChannel,
 	CollabUiRequest,
+	GuestFileUpload,
 	GuestFrame,
 	Participant,
 	TranscriptFileIdentity,
@@ -34,12 +35,14 @@ export type {
 	CollabUiRequestDraft,
 	CollabUiResponseValue,
 	CollabUiSelectItem,
+	GuestFileUpload,
 	ParsedCollabLink,
 	RelayControlMessage,
 	RelayControlToGuest,
 	RelayControlToHost,
 } from "@oh-my-pi/pi-wire";
 export {
+	COLLAB_HOST_FEATURES,
 	COLLAB_PROMPT_MESSAGE_TYPE,
 	COLLAB_PROTO,
 	formatCollabLink,
@@ -64,7 +67,7 @@ export type { CollabSessionState };
 export type CollabFrame =
 	// guest -> host (every guest frame but prompt is taken verbatim from the wire grammar)
 	| Exclude<GuestFrame, { t: "prompt" }>
-	| { t: "prompt"; text: string; images?: ImageContent[]; followUp?: true }
+	| { t: "prompt"; text: string; images?: ImageContent[]; files?: GuestFileUpload[]; followUp?: true }
 	// host -> guest
 	| {
 			t: "welcome";
@@ -81,6 +84,8 @@ export type CollabFrame =
 			entryCount: number;
 			/** True when this peer joined through a read-only (view) link. */
 			readOnly?: boolean;
+			/** Optional host capabilities; guests gate optional prompt fields on this list. */
+			features?: string[];
 	  }
 	/**
 	 * Targeted snapshot fragment delivered after `welcome`. Splits a large

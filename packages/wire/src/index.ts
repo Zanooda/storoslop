@@ -31,6 +31,16 @@ export interface ImageContent {
 	mimeType: string;
 }
 
+/** A guest attachment uploaded with a prompt. */
+export interface GuestFileUpload {
+	/** Client-provided filename; the host sanitizes it to a basename. */
+	name: string;
+	/** e.g. "text/plain". */
+	mimeType: string;
+	/** Standard base64-encoded file bytes. */
+	data: string;
+}
+
 export interface ThinkingContent {
 	type: "thinking";
 	thinking: string;
@@ -410,7 +420,7 @@ export type GuestFrame =
 			writeToken?: string;
 	  }
 	/** `followUp`: wait for the running turn to finish instead of steering it (the TUI's Ctrl+Enter). */
-	| { t: "prompt"; text: string; images?: ImageContent[]; followUp?: true }
+	| { t: "prompt"; text: string; images?: ImageContent[]; files?: GuestFileUpload[]; followUp?: true }
 	| { t: "ui-response"; reqId: number; value?: CollabUiResponseValue }
 	| { t: "abort" }
 	/** The `.`/`c` continue shortcut: resume the agent, interrupting a running turn first. */
@@ -452,6 +462,8 @@ export type HostFrame =
 			entryCount: number;
 			/** True when this peer joined through a read-only (view) link. */
 			readOnly?: boolean;
+			/** Optional host capabilities; guests gate optional prompt fields on this list. */
+			features?: string[];
 	  }
 	/**
 	 * Targeted snapshot fragment delivered after `welcome`. Hosts split the
@@ -493,6 +505,9 @@ export type WireFrame = GuestFrame | HostFrame;
  *   host), so they must be rejected at hello.
  */
 export const COLLAB_PROTO = 3;
+
+/** Optional capabilities the host advertises in its `welcome` frame. */
+export const COLLAB_HOST_FEATURES: readonly string[] = ["files"];
 
 /** Parameter key used for intent tracing (e.g. prompt explanation/reasoning) */
 export const INTENT_FIELD = "i";

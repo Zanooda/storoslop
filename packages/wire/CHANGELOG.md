@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Collab prompt frames can carry `files` uploads, and welcome frames can advertise host `features`.
+
 ## [19.4.10] - 2026-12-09
 
 ### Added

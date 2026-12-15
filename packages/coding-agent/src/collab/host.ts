@@ -11,6 +11,8 @@
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import type {
@@ -36,6 +38,7 @@ import { generateRoomKey, generateWriteToken, importRoomKey } from "./crypto";
 import { collabDisplayName } from "./display-name";
 import {
 	type AgentSnapshot,
+	COLLAB_HOST_FEATURES,
 	COLLAB_PROMPT_MESSAGE_TYPE,
 	COLLAB_PROTO,
 	type CollabFrame,
@@ -126,6 +129,83 @@ const COLLAB_BUS_CHANNELS = [
 	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
 	TASK_SUBAGENT_PROGRESS_CHANNEL,
 ] as const satisfies readonly BusChannel[];
+
+const MAX_PROMPT_FILES = 10;
+const MAX_PROMPT_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_ENCODED_PROMPT_FILE_BYTES = 4 * Math.ceil(MAX_PROMPT_FILE_BYTES / 3);
+const STRICT_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+interface PreparedPromptFile {
+	name: string;
+	mimeType: string;
+	data: Buffer;
+}
+
+interface SavedPromptFile {
+	path: string;
+	name: string;
+	mimeType: string;
+	byteCount: number;
+}
+
+/** Reduce a client-supplied filename to a safe basename (never traverses directories). */
+function sanitizeUploadName(name: string): string {
+	const basename = path.posix.basename(name.replace(/\\/g, "/"));
+	const cleaned = basename
+		.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+		.trim()
+		.slice(0, 120);
+	return cleaned || "file";
+}
+
+function parsePromptFiles(files: unknown): { ok: true; files: PreparedPromptFile[] } | { ok: false; message: string } {
+	if (files === undefined) return { ok: true, files: [] };
+	if (!Array.isArray(files)) return { ok: false, message: "files must be an array" };
+	if (files.length > MAX_PROMPT_FILES) {
+		return { ok: false, message: `at most ${MAX_PROMPT_FILES} files are allowed` };
+	}
+	const parsed: PreparedPromptFile[] = [];
+	let totalBytes = 0;
+	for (let i = 0; i < files.length; i++) {
+		const file: unknown = files[i];
+		if (
+			!isRecord(file) ||
+			typeof file.name !== "string" ||
+			typeof file.data !== "string" ||
+			(file.mimeType !== undefined && typeof file.mimeType !== "string")
+		) {
+			return { ok: false, message: `file at index ${i} is invalid` };
+		}
+		const { data } = file;
+		if (data.length > MAX_ENCODED_PROMPT_FILE_BYTES) {
+			return { ok: false, message: `file at index ${i} exceeds ${MAX_PROMPT_FILE_BYTES} bytes` };
+		}
+		if (data.length % 4 !== 0 || !STRICT_BASE64.test(data)) {
+			return { ok: false, message: `file at index ${i} is not valid base64` };
+		}
+		const decoded = Buffer.from(data, "base64");
+		if (decoded.byteLength > MAX_PROMPT_FILE_BYTES) {
+			return { ok: false, message: `file at index ${i} exceeds ${MAX_PROMPT_FILE_BYTES} bytes` };
+		}
+		totalBytes += decoded.byteLength;
+		if (totalBytes > MAX_PROMPT_FILE_BYTES) {
+			return { ok: false, message: `attached files exceed ${MAX_PROMPT_FILE_BYTES} bytes in total` };
+		}
+		parsed.push({
+			name: sanitizeUploadName(file.name),
+			mimeType: file.mimeType || "application/octet-stream",
+			data: decoded,
+		});
+	}
+	return { ok: true, files: parsed };
+}
+
+function buildPromptText(text: string, files: readonly SavedPromptFile[]): string {
+	if (files.length === 0) return text;
+	const lines = files.map(file => `- ${file.path} (${file.name}, ${file.mimeType}, ${file.byteCount} bytes)`);
+	const block = `[Attached files saved on the host:\n${lines.join("\n")}]`;
+	return text.length > 0 ? `${text}\n\n${block}` : block;
+}
 
 function isWireAgentEvent(event: AgentSessionEvent): event is AgentSessionEvent & WireAgentEvent {
 	return event.type in WIRE_AGENT_EVENT_TYPES;
@@ -339,6 +419,8 @@ export class CollabHost {
 	#stopped = false;
 	/** Bumped on every `message_start`; keys a streaming message's superseding updates. */
 	#messageSeq = 0;
+	/** Pending prompt chain; serializes prompts whose file writes are async. */
+	#promptQueue: Promise<void> | null = null;
 
 	constructor(ctx: InteractiveModeContext, options: CollabHostOptions = {}) {
 		this.#ctx = ctx;
@@ -985,7 +1067,7 @@ export class CollabHost {
 				break;
 			case "prompt":
 				if (this.#rejectWhileStarting("prompting", fromPeer)) break;
-				this.#handlePrompt(frame.text, frame.images, frame.followUp === true, fromPeer);
+				this.#handlePrompt(frame.text, frame.images, frame.files, frame.followUp === true, fromPeer);
 				break;
 			case "abort":
 				if (this.#rejectWhileStarting("interrupting", fromPeer)) break;
@@ -1085,6 +1167,7 @@ export class CollabHost {
 			agents: this.#snapshotAgents(),
 			entryCount: snapshotEntries.json.length,
 			readOnly: canWrite ? undefined : true,
+			features: [...COLLAB_HOST_FEATURES],
 		});
 		// Welcome, chunks and replayed asks are one queue entry: up to
 		// MAX_PENDING_UI_REQUESTS asks would exceed the peer's share on their own.
@@ -1296,20 +1379,108 @@ export class CollabHost {
 		}
 	}
 
-	#handlePrompt(text: string, images: ImageContent[] | undefined, followUp: boolean, fromPeer: number): void {
+	#handlePrompt(
+		text: string,
+		images: ImageContent[] | undefined,
+		rawFiles: unknown,
+		followUp: boolean,
+		fromPeer: number,
+	): void {
 		const peer = this.#peers.get(fromPeer);
 		if (!peer?.canWrite) {
 			this.#rejectReadOnly("prompting", fromPeer);
 			return;
 		}
+		const filesResult = parsePromptFiles(rawFiles);
+		if (!filesResult.ok) {
+			this.#send({ t: "error", message: `invalid files: ${filesResult.message}` }, fromPeer);
+			return;
+		}
+		const files = filesResult.files;
 		const name = peer.name;
+		// A prompt without files submits synchronously when no earlier file prompt is pending,
+		// preserving host ordering while never deferring the common path onto a microtask.
+		if (files.length === 0 && this.#promptQueue === null) {
+			this.#submitPrompt(text, images, [], followUp, name, fromPeer);
+			return;
+		}
+		const peerStillWritable = (): boolean =>
+			this.#guestTrafficAllowed() && this.#peers.get(fromPeer) === peer && peer.canWrite;
+		const task = (this.#promptQueue ?? Promise.resolve()).then(async () => {
+			if (!peerStillWritable()) return;
+			if (this.#rejectWhileStarting("prompting", fromPeer)) return;
+			let saved: SavedPromptFile[] = [];
+			if (files.length > 0) {
+				try {
+					saved = await this.#savePromptFiles(files);
+				} catch (err) {
+					logger.warn("collab guest prompt files could not be saved", { error: String(err) });
+					if (peerStillWritable()) {
+						this.#send({ t: "error", message: `could not save attached files: ${String(err)}` }, fromPeer);
+					}
+					return;
+				}
+			}
+			if (!peerStillWritable()) return;
+			if (this.#rejectWhileStarting("prompting", fromPeer)) return;
+			if (!peerStillWritable()) return;
+			this.#submitPrompt(text, images, saved, followUp, name, fromPeer);
+		});
+		const settled = task.catch(err => {
+			logger.warn("collab guest prompt failed", { error: String(err) });
+			if (peerStillWritable()) {
+				this.#send({ t: "error", message: `prompt failed: ${String(err)}` }, fromPeer);
+			}
+		});
+		this.#promptQueue = settled;
+		void settled.then(() => {
+			if (this.#promptQueue === settled) this.#promptQueue = null;
+		});
+	}
+
+	async #savePromptFiles(files: readonly PreparedPromptFile[]): Promise<SavedPromptFile[]> {
+		const artifactsDir =
+			typeof this.#ctx.sessionManager.getArtifactsDir === "function"
+				? this.#ctx.sessionManager.getArtifactsDir()
+				: null;
+		const uploadsDir =
+			typeof artifactsDir === "string" && artifactsDir.length > 0
+				? path.join(artifactsDir, "uploads")
+				: path.join(os.tmpdir(), "omp-collab-uploads", this.#sessionId, "uploads");
+		await fs.mkdir(uploadsDir, { recursive: true, mode: 0o700 });
+		const saved: SavedPromptFile[] = [];
+		for (const file of files) {
+			const fileName = `${Date.now()}-${randomBytes(4).toString("hex")}-${file.name}`;
+			const filePath = path.resolve(uploadsDir, fileName);
+			await fs.writeFile(filePath, file.data, { mode: 0o600 });
+			saved.push({
+				path: filePath,
+				name: file.name,
+				mimeType: file.mimeType,
+				byteCount: file.data.byteLength,
+			});
+		}
+		return saved;
+	}
+
+	#submitPrompt(
+		text: string,
+		images: ImageContent[] | undefined,
+		files: readonly SavedPromptFile[],
+		followUp: boolean,
+		name: string,
+		fromPeer: number,
+	): void {
+		const promptText = buildPromptText(text, files);
 		const content: string | (TextContent | ImageContent)[] =
-			images && images.length > 0 ? [{ type: "text", text }, ...images] : text;
+			images && images.length > 0 ? [{ type: "text", text: promptText }, ...images] : promptText;
 		const details: CollabPromptDetails = { from: name };
 		if (this.#ctx.session.isStreaming) {
 			this.#ctx.updatePendingMessagesDisplay();
 			this.#scheduleStateBroadcast();
 		}
+		// Do not await dispatch in the prompt chain: a follow-up may wait for the running
+		// turn, and later guest prompts must still reach the session in arrival order.
 		this.#ctx.session
 			.promptCustomMessage(
 				{
@@ -1319,10 +1490,10 @@ export class CollabHost {
 					details,
 					attribution: "user",
 				},
-				{ streamingBehavior: followUp ? "followUp" : "steer", queueChipText: text },
+				{ streamingBehavior: followUp ? "followUp" : "steer", queueChipText: promptText },
 			)
 			.then(dispatched => {
-				if (dispatched === false) return this.#notifyPromptDropped(fromPeer);
+				if (dispatched === false) void this.#notifyPromptDropped(fromPeer);
 			})
 			.catch(err => {
 				logger.warn("collab guest prompt failed", { error: String(err) });

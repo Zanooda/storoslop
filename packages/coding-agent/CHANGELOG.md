@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Collab guests can attach files to prompts; the host saves them as session upload artifacts and includes their paths in the prompt.
+
 ## [1.6.2] - 2026-12-15
 
 ### Added
