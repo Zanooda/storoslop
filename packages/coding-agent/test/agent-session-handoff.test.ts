@@ -181,7 +181,9 @@ describe("AgentSession handoff", () => {
 			turnPrefixMessages: [],
 			recentMessages: [],
 			isSplitTurn: false,
-			tokensBefore: 100,
+			// Above the compaction-summary wrapper overhead so the reduction
+			// guard cannot reject a mocked summary on a tiny fixture.
+			tokensBefore: 1000,
 			fileOps: { read: new Set(), written: new Set(), edited: new Set() },
 			settings: compactionModule.DEFAULT_COMPACTION_SETTINGS,
 			...overrides,

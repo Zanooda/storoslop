@@ -409,6 +409,14 @@ jobs:
               # the raw log.
               summary=$(sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/bazel-build.log" | grep -E '[0-9]+ processes:' | tail -1 || true)
               echo "::notice title=Bazel build summary::${summary:-no process summary found}"
+         - name: Save bazel disk cache
+           if: steps.cache.outputs.save-needed == 'true'
+           uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+           with:
+              path: |
+                 ~/.cache/omp-bazel-disk
+                 ~/.cache/omp-bazel-repo
+              key: ${{ steps.cache.outputs.cache-key }}
 
          # ---- both paths ----
          # A corrupt download or cache entry must fail here, not as a
@@ -554,6 +562,14 @@ jobs:
            run: |
               summary=$(sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/bazel-build.log" | grep -E '[0-9]+ processes:' | tail -1 || true)
               echo "::notice title=Bazel build summary::${summary:-no process summary found}"
+         - name: Save bazel disk cache
+           if: steps.cache.outputs.save-needed == 'true'
+           uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+           with:
+              path: |
+                 ~/.cache/omp-bazel-disk
+                 ~/.cache/omp-bazel-repo
+              key: ${{ steps.cache.outputs.cache-key }}
          # Each matrix job uploads its own target artifact; native-artifacts
          # downloads the per-target artifacts together via the native-addons-*
          # pattern.
@@ -571,10 +587,7 @@ jobs:
       needs: [native_addons]
       if: ${{ !cancelled() && needs.native_addons.result == 'success' }}
       timeout-minutes: 25
-      # The longest PR job, so it runs as three shards on hosted PR runners
-      # (two left the slower shard ~25 s behind every other job). Main keeps
-      # one: each hosted job occupies a full runner against the repository's
-      # concurrency limit, and the main fan-out already runs up to a dozen.
+      # The longest test bucket, so it runs as three shards on every event.
       # Declared first among the test jobs: when the pool is saturated the
       # longest bucket should not be the one left waiting (probe
       # run 36238796966 queued it 1.9 min behind the shorter buckets).
@@ -583,7 +596,7 @@ jobs:
       strategy:
          fail-fast: false
          matrix:
-            shard: ${{ fromJSON(github.event_name == 'pull_request' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
+            shard: ["1/3", "2/3", "3/3"]
       steps:
          - uses: actions/checkout@v4
          - uses: ./.github/actions/bun-install
