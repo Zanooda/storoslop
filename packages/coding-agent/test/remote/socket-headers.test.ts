@@ -11,7 +11,7 @@ it("sends account auth headers on the relay upgrade request", async () => {
 				account: req.headers.get("x-storo-account"),
 				auth: req.headers.get("x-storo-auth"),
 			};
-			if (srv.upgrade(req, { data: {} })) {
+			if (srv.upgrade(req)) {
 				seen.resolve(headers);
 				return undefined;
 			}
