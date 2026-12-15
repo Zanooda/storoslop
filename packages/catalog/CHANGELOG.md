@@ -2,12 +2,6 @@
 
 ## [Unreleased]
 
-## [1.6.1] - 2026-12-15
-
-### Changed
-
-- Storoslop models now use eager parallel subagent delegation.
-
 ## [19.6.1] - 2026-12-14
 
 ### Fixed
@@ -2937,6 +2931,12 @@
 ### Removed
 
 - Removed the runtime enrichment layer: `enrichModelThinking` (and its non-enumerable memo-slot cache), `refreshModelThinking`, `modelOmitsReasoningEffort`, and the `model-thinking` re-exports of generator-only policies. Thinking metadata is resolved exactly once inside `buildModel`; runtime helpers (`getSupportedEfforts`, `clampThinkingLevelForModel`, `requireSupportedEffort`, the effort mappers) are pure field reads.
+
+## [1.6.1] - 2026-12-15
+
+### Changed
+
+- Storoslop models now use eager parallel subagent delegation.
 
 ## [1.5.0] - 2026-12-14
 
