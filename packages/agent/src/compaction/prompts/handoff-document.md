@@ -5,11 +5,15 @@ Output ONLY the handoff document. No preamble, no commentary, no wrapper text.
 </critical>
 
 <instruction>
-Capture exact technical state, not abstractions.
-- File paths, symbol names, commands run
-- Test results, observed failures
-- Decisions made
+Capture exact technical state, not abstractions. This document is the successor's only record of prior work.
+- File paths, symbol names, signatures, commands run
+- Test results, observed failures, failed attempts, and rejected alternatives with reasons
+- Decisions made and why
+- Active user requirements, constraints, negative instructions, and the latest active user request verbatim
 - Partial work affecting the next step
+- Repository/environment state: branch, uncommitted files, worktrees, running jobs or subagents, active plan/todo state
+- Separate verified facts from assumptions or hypotheses; NEVER invent, infer, or fill missing details
+- Preserve exact strings, values, error messages, paths, and commands; NEVER omit details for brevity
 Register: address the successor directly in the imperative ("Fix X", "Run Y") — never first person ("I need to…", "my attempt…").
 The handoff mechanism is invisible to the document: NEVER list writing, generating, or delivering a handoff/summary/context document as progress or a next step. Progress and Next Steps cover the user's task only.
 </instruction>

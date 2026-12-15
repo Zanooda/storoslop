@@ -27,4 +27,4 @@ You MUST use EXACT format:
 ## Next Steps
 1. [What should happen next to continue]
 
-Sections MUST be kept concise. You MUST preserve exact file paths, function names, error messages.
+Preserve every active user goal and constraint, exact file paths, function/type/symbol names, values, error messages, key decisions with rationale, failed attempts, blocked items, and open questions. Use concise wording; NEVER omit facts, identifiers, values, or constraints to save space.
