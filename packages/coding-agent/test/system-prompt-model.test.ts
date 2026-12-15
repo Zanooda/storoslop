@@ -54,8 +54,9 @@ describe("system prompt workstation block", () => {
 		spyOn(os, "release").mockReturnValue("25.5.0");
 		try {
 			const rendered = await render();
-			expect(rendered).toContain("OS: darwin 25.5.0");
-			expect(rendered).not.toContain("unknown");
+			const workstation = rendered.match(/<workstation>[\s\S]*?<\/workstation>/)?.[0] ?? "";
+			expect(workstation).toContain("OS: darwin 25.5.0");
+			expect(workstation).not.toContain("unknown");
 		} finally {
 			vi.restoreAllMocks();
 		}
