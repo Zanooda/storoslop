@@ -243,6 +243,12 @@ export interface CollabHostOptions {
 	 * `stop()`. Teardown has already begun; the owner may start a successor.
 	 */
 	onEnded?: () => void;
+	/** Upgrade headers sent to the relay (remote backend account auth). */
+	relayHeaders?: Readonly<Record<string, string>>;
+	/** Publish to the local collab host registry and status segment; defaults to true. */
+	publishRegistry?: boolean;
+	/** Suppress all user-visible status and session notices (remote backend transport); defaults to false. */
+	quiet?: boolean;
 }
 
 /**
@@ -284,6 +290,9 @@ export class CollabHost {
 	readonly #guestActionsReady: () => boolean;
 	readonly #onEnded: (() => void) | undefined;
 	readonly #access: CollabAccess;
+	readonly #relayHeaders: Readonly<Record<string, string>> | undefined;
+	readonly #publishRegistry: boolean;
+	readonly #quiet: boolean;
 	#relayConnected = false;
 	#registryPublication: CollabHostPublication | null = null;
 	/** Publication still being created; teardown awaits and withdraws it. */
@@ -321,6 +330,8 @@ export class CollabHost {
 	#agentsDebounce: Timer | null = null;
 	#busUnsubscribers: (() => void)[] = [];
 	#registryUnsubscribe?: () => void;
+	#entryAppendedHandler?: (entry: StoredSessionEntry) => void;
+	#previousEntryAppended?: (entry: StoredSessionEntry) => void;
 	/** Set the moment `stop()` begins; `#stopped` follows once teardown has run. */
 	#stopping = false;
 	/** The in-flight or finished `stop()`; concurrent callers share it. */
@@ -336,6 +347,9 @@ export class CollabHost {
 		this.#access = options.access ?? "control";
 		this.#guestActionsReady = options.guestActionsReady ?? (() => true);
 		this.#onEnded = options.onEnded;
+		this.#relayHeaders = options.relayHeaders;
+		this.#publishRegistry = options.publishRegistry ?? true;
+		this.#quiet = options.quiet ?? false;
 		// The room mirrors the session that is active when it is created; the
 		// frame guard and the registry snapshot compare against this from then on.
 		this.#sessionId = ctx.sessionManager.getSessionId();
@@ -456,7 +470,13 @@ export class CollabHost {
 				? encodeFrame({ t: "ui-request", request: fullRequest })
 				: undefined;
 		if (!frame || Buffer.byteLength(frame) > MAX_REPLICATED_PAYLOAD_BYTES) {
-			this.#ctx.session.emitNotice("warning", "Prompt too large to share; answer on the host terminal.", "collab");
+			if (!this.#quiet) {
+				this.#ctx.session.emitNotice(
+					"warning",
+					"Prompt too large to share; answer on the host terminal.",
+					"collab",
+				);
+			}
 			return null;
 		}
 		const { promise, resolve } = Promise.withResolvers<CollabGuestUiResult>();
@@ -562,7 +582,12 @@ export class CollabHost {
 		const key = await importRoomKey(rawKey);
 		if (this.ending) throw new CollabHostStoppedError("collab host stopped before connecting");
 
-		const socket = new CollabSocket({ wsUrl: parsed.wsUrl, role: "host", key });
+		const socket = new CollabSocket({
+			wsUrl: parsed.wsUrl,
+			role: "host",
+			key,
+			headers: this.#relayHeaders,
+		});
 		this.#socket = socket;
 
 		const relayStatus = { key: "collab-relay" };
@@ -570,7 +595,7 @@ export class CollabHost {
 		socket.onOpen = () => {
 			this.#relayConnected = true;
 			if (opened) {
-				if (!this.ending) this.#ctx.showStatus("Collab relay reconnected", relayStatus);
+				if (!this.ending && !this.#quiet) this.#ctx.showStatus("Collab relay reconnected", relayStatus);
 			} else {
 				opened = true;
 				firstOpen.resolve();
@@ -592,10 +617,12 @@ export class CollabHost {
 				return;
 			}
 			if (willReconnect) {
-				this.#ctx.showStatus(`Collab relay connection lost (${reason}), reconnecting…`, relayStatus);
+				if (!this.#quiet) {
+					this.#ctx.showStatus(`Collab relay connection lost (${reason}), reconnecting…`, relayStatus);
+				}
 			} else {
 				void this.#teardown();
-				this.#ctx.session.emitNotice("warning", `Collab ended: ${reason}`, "collab");
+				if (!this.#quiet) this.#ctx.session.emitNotice("warning", `Collab ended: ${reason}`, "collab");
 				this.#onEnded?.();
 			}
 		};
@@ -653,41 +680,55 @@ export class CollabHost {
 			}
 		}
 		this.#registryUnsubscribe = AgentRegistry.global().onChange(() => this.#scheduleAgentsBroadcast());
-		this.#ctx.sessionManager.onEntryAppended = entry => {
-			if (isWireSessionEntry(entry) && this.#broadcastAllowed()) {
-				const bounded = serializeReplicatedEntry(
-					linkToWireAncestors(entry, id => this.#ctx.sessionManager.getEntry(id)),
-				);
-				const shrunk = bounded.value;
-				if (shrunk.type === "custom_message" && shrunk.customType === COLLAB_ENTRY_OMITTED_CUSTOM_TYPE) {
-					// The live path also emits a guest-visible notice: guests only
-					// apply `message` entries to their agent context, so without
-					// this the substitution would be silently invisible there
-					// (PR #11999 review). Notices never enter agent state.
-					this.#send({ t: "event", event: oversizedEntryNotice(entry.type) });
+		const previousEntryAppended = this.#ctx.sessionManager.onEntryAppended;
+		const entryAppended = (entry: StoredSessionEntry): void => {
+			if (!this.ending) {
+				if (isWireSessionEntry(entry) && this.#broadcastAllowed()) {
+					const bounded = serializeReplicatedEntry(
+						linkToWireAncestors(entry, id => this.#ctx.sessionManager.getEntry(id)),
+					);
+					const shrunk = bounded.value;
+					if (shrunk.type === "custom_message" && shrunk.customType === COLLAB_ENTRY_OMITTED_CUSTOM_TYPE) {
+						// The live path also emits a guest-visible notice: guests only
+						// apply `message` entries to their agent context, so without
+						// this the substitution would be silently invisible there
+						// (PR #11999 review). Notices never enter agent state.
+						this.#send({ t: "event", event: oversizedEntryNotice(entry.type) });
+					}
+					this.#socket?.send(encodeEntryFrame(bounded.json));
 				}
-				this.#socket?.send(encodeEntryFrame(bounded.json));
+				// Model/thinking/title changes land as entries while idle; refresh
+				// guest state promptly (debounce + JSON diff dedupe).
+				this.#scheduleStateBroadcast();
 			}
-			// Model/thinking/title changes land as entries while idle; refresh
-			// guest state promptly (debounce + JSON diff dedupe).
-			this.#scheduleStateBroadcast();
+			previousEntryAppended?.(entry);
 		};
-		this.#updateStatusSegment();
+		this.#entryAppendedHandler = entryAppended;
+		this.#previousEntryAppended = previousEntryAppended;
+		this.#ctx.sessionManager.onEntryAppended = entryAppended;
+		if (this.#publishRegistry) this.#updateStatusSegment();
 
 		// Publish to the local host registry only after the relay connection
 		// succeeded. Publication failure warns but never breaks hosting (#6099).
 		// The in-flight task is tracked so a stop() that overtakes it withdraws
 		// the result before resolving: a successor room reuses this endpoint.
-		const publishing = publishCollabHost(this.#registrySource(), { instanceId: this.#instanceId }).then(
-			publication => publication,
-			err => {
-				logger.warn("Collab host registry publication failed", { error: String(err) });
-				this.#ctx.showStatus("Collab host discovery unavailable (omp collab list will not show this session)", {
-					dim: true,
-				});
-				return null;
-			},
-		);
+		const publishing = !this.#publishRegistry
+			? Promise.resolve(null)
+			: publishCollabHost(this.#registrySource(), { instanceId: this.#instanceId }).then(
+					publication => publication,
+					err => {
+						logger.warn("Collab host registry publication failed", { error: String(err) });
+						if (!this.#quiet) {
+							this.#ctx.showStatus(
+								"Collab host discovery unavailable (omp collab list will not show this session)",
+								{
+									dim: true,
+								},
+							);
+						}
+						return null;
+					},
+				);
 		this.#pendingPublication = publishing;
 		const publication = await publishing;
 		this.#pendingPublication = null;
@@ -758,7 +799,11 @@ export class CollabHost {
 				.close()
 				.catch(err => logger.warn("Collab host registry withdrawal failed", { error: String(err) }));
 		}
-		this.#ctx.sessionManager.onEntryAppended = undefined;
+		if (this.#ctx.sessionManager.onEntryAppended === this.#entryAppendedHandler) {
+			this.#ctx.sessionManager.onEntryAppended = this.#previousEntryAppended;
+		}
+		this.#entryAppendedHandler = undefined;
+		this.#previousEntryAppended = undefined;
 		this.#unsubscribe?.();
 		this.#unsubscribe = undefined;
 		for (const unsubscribe of this.#busUnsubscribers) unsubscribe();
@@ -781,7 +826,7 @@ export class CollabHost {
 		this.#peers.clear();
 		this.#socket?.close();
 		this.#socket = null;
-		this.#ctx.statusLine.setCollabStatus(null);
+		if (this.#publishRegistry) this.#ctx.statusLine.setCollabStatus(null);
 		// A publication still being created when the room ended is withdrawn
 		// before stop() resolves: a successor room reuses this instance
 		// endpoint, and this room's late cleanup must never unlink the winner.
@@ -1065,11 +1110,13 @@ export class CollabHost {
 			// A hello without the write token demotes the peer; it can no longer answer.
 			this.#dropAskRecipient(fromPeer);
 		}
-		this.#ctx.session.emitNotice(
-			"info",
-			`${cleanName} joined the collab session${canWrite ? "" : " (read-only)"}`,
-			"collab",
-		);
+		if (!this.#quiet) {
+			this.#ctx.session.emitNotice(
+				"info",
+				`${cleanName} joined the collab session${canWrite ? "" : " (read-only)"}`,
+				"collab",
+			);
+		}
 		this.#updateStatusSegment();
 		this.#scheduleStateBroadcast();
 	}
@@ -1311,7 +1358,7 @@ export class CollabHost {
 			.abort({ reason: USER_INTERRUPT_LABEL })
 			.then(() => {
 				if (!this.#guestTrafficAllowed()) return;
-				this.#ctx.session.emitNotice("info", `${name} interrupted`, "collab");
+				if (!this.#quiet) this.#ctx.session.emitNotice("info", `${name} interrupted`, "collab");
 			})
 			.catch(err => logger.warn("collab guest abort failed", { error: String(err) }));
 	}
@@ -1344,7 +1391,7 @@ export class CollabHost {
 			.then(() => {
 				if (!this.#guestTrafficAllowed()) return;
 				this.#ctx.updatePendingMessagesDisplay();
-				session.emitNotice("info", `${name} interrupted`, "collab");
+				if (!this.#quiet) session.emitNotice("info", `${name} interrupted`, "collab");
 			})
 			.catch(err => logger.warn("collab guest interrupt failed", { error: String(err) }));
 	}
@@ -1386,7 +1433,7 @@ export class CollabHost {
 		this.#dropAskRecipient(peer);
 		// Relay controls arrive outside the normal frame handler.
 		if (!this.#guestTrafficAllowed()) return;
-		if (name) this.#ctx.session.emitNotice("info", `${name} left the collab session`, "collab");
+		if (name && !this.#quiet) this.#ctx.session.emitNotice("info", `${name} left the collab session`, "collab");
 		this.#updateStatusSegment();
 		this.#scheduleStateBroadcast();
 	}
@@ -1401,7 +1448,7 @@ export class CollabHost {
 			this.#unnotified.add(peer);
 			this.#scheduleResyncRetry();
 		}
-		if (name) {
+		if (name && !this.#quiet) {
 			this.#ctx.session.emitNotice(
 				"warning",
 				`${name} fell too far behind and was dropped; they can rejoin`,
@@ -1675,6 +1722,7 @@ export class CollabHost {
 	}
 
 	#updateStatusSegment(): void {
+		if (!this.#publishRegistry) return;
 		this.#ctx.statusLine.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
 	}
 }

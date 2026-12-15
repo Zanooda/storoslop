@@ -45,9 +45,11 @@ import {
 import chalk from "@oh-my-pi/pi-utils/chalk";
 
 import { requestSupervisedRestart } from "../cli/restart-supervisor";
+import { RemoteController } from "../remote/controller";
 import type { CollabGuestLink } from "../collab/guest";
 import { CollabController } from "../collab/controller";
 import type { CollabHost } from "../collab/host";
+import type { CollabUiRequestDraft } from "../collab/protocol";
 import {
 	formatModelStringWithRouting,
 	type ResolvedModelRoleValue,
@@ -1419,8 +1421,12 @@ export class InteractiveMode implements InteractiveModeContext {
 	oauthManualInput: OAuthManualInputManager = new OAuthManualInputManager();
 	/** Owns hosting: manual `/collab`, `collab.autoStart`, and room rotation on session switch. */
 	readonly collabController: CollabController;
+	/** Owns remote-backend registration and its room. */
+	readonly remoteController: RemoteController;
 	/** Owned room; use {@link collabController}.host for current-session reuse and links. */
 	collabHost?: CollabHost;
+	/** Remote-backend room owned by {@link remoteController}; guest UI fanout mirrors local dialogs to it. */
+	remoteHost?: CollabHost;
 	#collabGuest: CollabGuestLink | undefined;
 	get collabGuest(): CollabGuestLink | undefined {
 		return this.#collabGuest;
@@ -1428,6 +1434,7 @@ export class InteractiveMode implements InteractiveModeContext {
 	/** Leaving restored the local transcript while the guest held it, so its blocks re-ask the presenters. */
 	setCollabGuest(guest: CollabGuestLink | undefined): void {
 		this.#collabGuest = guest;
+		this.remoteController.refresh();
 		if (!guest) this.#syncTranscriptPresenters();
 	}
 	#streamPublisher: StreamPublisher | undefined;
@@ -2040,6 +2047,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.hideThinkingBlock = cfgHideThinkingBlock.get(settings);
 		this.#inputController = new InputController(this);
 		this.collabController = new CollabController(this);
+		this.remoteController = new RemoteController(this);
 		this.session.setPromptDropped?.(prompt => this.restoreDroppedPrompt(prompt));
 		this.#observerRegistry = new SessionObserverRegistry();
 		this.session.attachSubagentObservers(this.#observerRegistry);
@@ -2664,6 +2672,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 		// Host before extension hooks run so a `session_start` dialog is retained for the first writer to join.
 		if (options.autoStartCollab === true) this.collabController.autoStart();
+		this.remoteController.start();
 
 		await logger.time("InteractiveMode.init:hooks", () => this.initHooksAndCustomTools());
 		const extensionRunner = this.session.extensionRunner;
@@ -6517,15 +6526,18 @@ export class InteractiveMode implements InteractiveModeContext {
 		const pending = this.#pendingPlanReview;
 		// Bind the mirror to this room and review, not a successor. Replacing its request ID on an
 		// edit or tier change prevents a guest approving a plan or set of choices it hasn't seen.
-		const host = this.collabHost;
-		let guestReview: AbortController | undefined;
+		const guestReviews: AbortController[] = [];
 		let guestApprovedContent: string | undefined;
 		const refreshGuestReview = (): void => {
-			guestReview?.abort();
+			for (const controller of guestReviews) controller.abort();
+			guestReviews.length = 0;
 			const model = this.#planReview;
-			if (!host || !model || this.#pendingPlanReview !== pending || this.#planReviewOwner !== pending) return;
-			guestReview = new AbortController();
-			const { signal } = guestReview;
+			if (!model || this.#pendingPlanReview !== pending || this.#planReviewOwner !== pending) return;
+			const hosts: CollabHost[] = [];
+			for (const host of [this.collabHost, this.remoteHost]) {
+				if (host && !hosts.includes(host)) hosts.push(host);
+			}
+			if (hosts.length === 0) return;
 			const entries = model
 				.entries()
 				.filter(entry => entry.kind !== "approve" || entry.choice.disabled === undefined);
@@ -6536,54 +6548,60 @@ export class InteractiveMode implements InteractiveModeContext {
 			const tier = slider?.segments[selectedTierIndex];
 			const heading = tier ? `${details.title} (${tier.label}: ${tier.detail})` : details.title;
 			const body = editedContent === undefined ? model.source() : model.content();
-			const result = host.requestGuestUi(
-				{
-					kind: "select",
-					title: `Review plan: ${heading}\n\n${body}${feedback ? `\n\n${feedback}` : ""}`,
-					options: choices,
-					approval: true,
-				},
-				signal,
-				{ retainOnReconnect: true },
-			);
-			const current = (): boolean => !signal.aborted && this.#pendingPlanReview === pending;
-			void result?.then(async answer => {
-				if (!current() || answer.kind === "unavailable") return;
-				if (answer.value === undefined) {
-					this.#hidePlanReview(pending);
-					return;
-				}
-				const entry = entries[choices.findIndex(choice => choice.label === answer.value)];
-				if (entry?.kind === "save") pending.save();
-				else if (entry?.kind === "approve") {
-					// Read after the overlay's write, and pin these bytes: finalization must
-					// not re-read a different revision after the guest's pick settles.
-					let latest: string | null;
-					try {
-						if (editWrite) await editWrite;
-						latest = await this.#readPlanFile(planFilePath);
-						if (!latest) throw new Error(`Plan file empty or missing at ${planFilePath}`);
-					} catch (error) {
-						if (current()) {
-							this.showError(`Failed to read plan: ${errorMessage(error)}`);
-							this.#hidePlanReview(pending);
+			const request: CollabUiRequestDraft = {
+				kind: "select",
+				title: `Review plan: ${heading}\n\n${body}${feedback ? `\n\n${feedback}` : ""}`,
+				options: choices,
+				approval: true,
+			};
+			let settled = false;
+			for (const host of hosts) {
+				const controller = new AbortController();
+				guestReviews.push(controller);
+				const result = host.requestGuestUi(request, controller.signal, { retainOnReconnect: true });
+				const current = (): boolean => !controller.signal.aborted && this.#pendingPlanReview === pending;
+				void result?.then(async answer => {
+					if (!current() || answer.kind === "unavailable" || settled) return;
+					settled = true;
+					for (const other of guestReviews) {
+						if (other !== controller) other.abort();
+					}
+					if (answer.value === undefined) {
+						this.#hidePlanReview(pending);
+						return;
+					}
+					const entry = entries[choices.findIndex(choice => choice.label === answer.value)];
+					if (entry?.kind === "save") pending.save();
+					else if (entry?.kind === "approve") {
+						// Read after the overlay's write, and pin these bytes: finalization must
+						// not re-read a different revision after the guest's pick settles.
+						let latest: string | null;
+						try {
+							if (editWrite) await editWrite;
+							latest = await this.#readPlanFile(planFilePath);
+							if (!latest) throw new Error(`Plan file empty or missing at ${planFilePath}`);
+						} catch (error) {
+							if (current()) {
+								this.showError(`Failed to read plan: ${errorMessage(error)}`);
+								this.#hidePlanReview(pending);
+							}
+							return;
 						}
-						return;
-					}
-					if (!current()) return;
-					if (latest !== body) {
-						editedContent = undefined;
-						model.setPlanContent(latest);
-						return; // setPlanContent refreshes the mirror along with the annotations.
-					}
-					if (model.selectOption(entry.choice.id)) {
-						guestApprovedContent = body;
-						return;
-					}
-				} else if (entry && model.selectOption(entry.id)) return;
-				// Save doesn't settle a review. An unknown answer doesn't select a default, either.
-				refreshGuestReview();
-			});
+						if (!current()) return;
+						if (latest !== body) {
+							editedContent = undefined;
+							model.setPlanContent(latest);
+							return; // setPlanContent refreshes the mirror along with the annotations.
+						}
+						if (model.selectOption(entry.choice.id)) {
+							guestApprovedContent = body;
+							return;
+						}
+					} else if (entry && model.selectOption(entry.id)) return;
+					// Save doesn't settle a review. An unknown answer doesn't select a default, either.
+					refreshGuestReview();
+				});
+			}
 		};
 		const extensionRunner = this.session.extensionRunner;
 		// `plan_review_resolved` reports the overlay closing (not the pick), after `plan_review_requested` was delivered.
@@ -6634,7 +6652,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		);
 		const release = holdBlockedStatus({ state: "blocked", kind: "permission", msg: `Review plan: ${details.title}` });
 		const choice = await choicePromise.finally(() => {
-			guestReview?.abort();
+			for (const controller of guestReviews) controller.abort();
+			guestReviews.length = 0;
 			release();
 		});
 		if (this.#pendingPlanReview === pending) this.#pendingPlanReview = undefined;
@@ -7090,6 +7109,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			await this.#recorder?.stop();
 			this.#recorder = undefined;
 			await this.collabController.shutdown("host exited");
+			await this.remoteController.shutdown("host exited");
 			await this.#liveCommandController.stop();
 			await this.#disposeSideRequests();
 			this.#focusController.dispose();

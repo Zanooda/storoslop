@@ -108,6 +108,8 @@ export interface CollabSocketOptions {
 	wsUrl: string;
 	role: "host" | "guest";
 	key: CryptoKey;
+	/** Extra upgrade headers (account auth for the remote backend). */
+	headers?: Readonly<Record<string, string>>;
 }
 
 export class CollabSocket {
@@ -679,6 +681,7 @@ export class CollabSocket {
 		const url = `${this.#opts.wsUrl}?role=${this.#opts.role}`;
 		const options = {
 			proxy: getProxyForUrl("collab", new URL(url)),
+			...(this.#opts.headers ? { headers: { ...this.#opts.headers } } : {}),
 		} satisfies Bun.WebSocketOptions;
 		const ws: WebSocket = Reflect.construct(WebSocket, [url, options]);
 		ws.binaryType = "arraybuffer";

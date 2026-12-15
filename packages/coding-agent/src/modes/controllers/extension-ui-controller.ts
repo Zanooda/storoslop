@@ -779,33 +779,40 @@ export class ExtensionUiController {
 	}
 
 	/**
-	 * Race a local dialog against its collab-guest mirror: the first answer (a guest cancel included)
-	 * wins and aborts the other side. A guest `unavailable` is not an answer: the local dialog (the
-	 * host user may be mid-keystroke in it) keeps running and its result is returned.
+	 * Race a local dialog against its guest mirrors (collab and remote): the first answer (a guest cancel
+	 * included) wins and aborts the other sides. A guest `unavailable` is not an answer: the local dialog
+	 * (the host user may be mid-keystroke in it) keeps running and its result is returned.
 	 */
 	async #raceGuest<T>(
 		signal: AbortSignal | undefined,
 		local: (signal: AbortSignal | undefined) => Promise<T | undefined>,
 		remote: (host: CollabHost, signal: AbortSignal) => Promise<GuestResult<T | undefined>> | null,
 	): Promise<T | undefined> {
-		const host = this.ctx.collabHost;
-		const remoteAbort = new AbortController();
-		const remoteResult = host ? remote(host, linkedSignal(signal, remoteAbort)) : null;
-		if (!remoteResult) return local(signal);
+		const hosts: CollabHost[] = [];
+		for (const host of [this.ctx.collabHost, this.ctx.remoteHost]) {
+			if (host && !hosts.includes(host)) hosts.push(host);
+		}
+		const remoteAborts: AbortController[] = [];
+		const remoteWinners: Promise<{ remote: true; value: T | undefined }>[] = [];
+		for (const host of hosts) {
+			const remoteAbort = new AbortController();
+			const remoteResult = remote(host, linkedSignal(signal, remoteAbort));
+			if (!remoteResult) continue;
+			remoteAborts.push(remoteAbort);
+			remoteWinners.push(
+				remoteResult.then(result =>
+					result.kind === "unavailable"
+						? new Promise<never>(() => {})
+						: { remote: true as const, value: result.kind === "answered" ? result.value : undefined },
+				),
+			);
+		}
+		if (remoteWinners.length === 0) return local(signal);
 		const localAbort = new AbortController();
-		const localWinner = local(linkedSignal(signal, localAbort)).then(value => ({ remote: false, value }));
-		const winner = await Promise.race([
-			localWinner,
-			remoteResult.then(result =>
-				result.kind === "unavailable"
-					? localWinner
-					: {
-							remote: true,
-							value: result.kind === "answered" ? result.value : undefined,
-						},
-			),
-		]);
-		(winner.remote ? localAbort : remoteAbort).abort();
+		const localWinner = local(linkedSignal(signal, localAbort)).then(value => ({ remote: false as const, value }));
+		const winner = await Promise.race([localWinner, ...remoteWinners]);
+		if (winner.remote) localAbort.abort();
+		for (const controller of remoteAborts) controller.abort();
 		return winner.value;
 	}
 

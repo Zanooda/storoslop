@@ -883,12 +883,18 @@ async function runInteractiveMode(
 		}
 		// Guest mutations stay gated through setup dialogs and replay; only a successful startup opens the room.
 		mode.collabController.startupComplete();
+		mode.remoteController.startupComplete();
 	} catch (error) {
 		// Init publishes before startup dialogs: withdraw the room before restoring the terminal.
 		try {
 			await mode.collabController.shutdown("startup failed");
 		} catch (cleanupError) {
 			logger.warn("Failed to stop collaboration after startup failure", { error: String(cleanupError) });
+		}
+		try {
+			await mode.remoteController.shutdown("startup failed");
+		} catch (cleanupError) {
+			logger.warn("Failed to stop remote session after startup failure", { error: String(cleanupError) });
 		} finally {
 			mode.stop();
 		}

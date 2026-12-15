@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Live interactive sessions now register with the remote backend and can be viewed and controlled from the native mobile app using the provider API key already configured for the harness.
+
 ## [1.5.1] - 2026-12-15
 
 ### Changed

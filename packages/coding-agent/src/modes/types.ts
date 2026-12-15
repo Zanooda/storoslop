@@ -633,6 +633,8 @@ export interface InteractiveModeContext {
 	collabController: CollabController;
 	/** Owned room; use {@link collabController}.host for current-session reuse and links. */
 	collabHost?: CollabHost;
+	/** Remote-backend room owned by RemoteController; guest UI fanout mirrors local dialogs to it. */
+	remoteHost?: CollabHost;
 	/** The collab session this process joined as a guest; set with {@link setCollabGuest}. */
 	readonly collabGuest?: CollabGuestLink;
 	/** Join (`guest`) or leave (`undefined`) a collab session as a guest. */
