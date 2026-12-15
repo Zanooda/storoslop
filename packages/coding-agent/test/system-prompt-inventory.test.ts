@@ -321,10 +321,10 @@ describe("system prompt tool inventory", () => {
 		},
 	);
 
-	it("renders exactly one of the map-unknown-code, explore and inline-first delegation rules per bias", async () => {
+	it("renders exactly one of the map-unknown-code, explore and parallel-slice delegation rules per bias", async () => {
 		const rules = async (delegationBias: DelegationBias, eagerTasks: boolean) => {
 			const { blocks } = await prompt({ toolNames: ["read", "task"], delegationBias, eagerTasks });
-			return ["Map unknown code via `task`", "Unfamiliar subsystem?", "Inline first."].map(
+			return ["Map unknown code via `task`", "Unfamiliar subsystem?", "Fan out when 2+ independent slices exist"].map(
 				needle => blocks[0].split(needle).length - 1,
 			);
 		};

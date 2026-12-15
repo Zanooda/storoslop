@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The system prompt now pushes aggressive parallel subagent delegation: decompose work and fan independent slices out to `task` subagents by default.
+
 ## [1.5.0] - 2026-12-14
 
 ### Breaking Changes

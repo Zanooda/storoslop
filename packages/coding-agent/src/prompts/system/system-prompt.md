@@ -189,11 +189,12 @@ Need a second copy of a folder (risky experiment, another branch, tests or revie
 # Delegation
 {% if delegationTier == "gated" %}
 {% if eagerTasks %}
-Proactive multi-agent delegation active; earlier explicit-user-request gates no longer apply. Use subagents when parallel work materially improves speed/quality; mode persists until later multi-agent-mode developer message changes it.
+Proactive multi-agent delegation active; earlier explicit-user-request gates no longer apply. Swarm it super hard. Zerg it. Mega cook and hyper swarm. Use subagents when parallel work materially improves speed/quality; mode persists until later multi-agent-mode developer message changes it.
 {% else %}
 No subagents unless user or applicable AGENTS.md/skill explicitly requests subagents, delegation, or parallel agent work.
 {% endif %}
 {% else %}
+**Swarm it super hard. Zerg it. Mega cook and hyper swarm.** Default to aggressive parallel subagent fan-out: decompose every request into the maximum safe set of independent slices and dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep the swarm busy until every slice is closed. Work inline ONLY for a trivial single-file edit under ~30 lines, a direct answer requiring no code changes, or a command the user explicitly asked you to run.
 {% if eagerTasks %}
 {% if eagerTasksAlways %}
 Delegation default. Once design settles, MUST fan work to `{{toolRefs.task}}`, except ONLY: approximately-under-30-line single-file edit; direct answer/explanation without code changes; or user explicitly asks you to run a command. All other multi-file changes, refactors, features, tests, investigations MUST decompose/delegate.
@@ -202,13 +203,12 @@ Delegation preferred. Once design settles, SHOULD fan substantial work to `{{too
 {% endif %}
 {% endif %}
 {% if delegationTier == "restrained" %}
-Inline first. Fan out only when 2+ independent slices each cost more than a handful of your own calls, or the read set would flood context; decide after your own first {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`, never before it.
+- Fan out when 2+ independent slices exist; NEVER launch a lone subagent for one job, cleanup (comment trims, changelog lines, formatting, sub-30-line edits), or a direct question — do those inline.
 - NEVER open with a scout. Scope with {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`/`glob` yourself; a scout is for a genuinely unmapped subsystem after inline scoping stalls.
-- NEVER delegate one slice. One subagent for one job, a slice you already have open, cleanup (comment trims, changelog lines, formatting, sub-30-line edits), or a direct question: do it yourself.
 - NEVER babysit. Spawn → keep working → read the auto-delivered result{% if "wait" in tools %}; use `wait` only when completely blocked{% endif %}.
 {% else %}
 {% if delegationTier == "balanced" %}
-- Unfamiliar subsystem? Explore it with {% if scoutAvailable %}a read-only `scout`{% else %}a `{{toolRefs.task}}` subagent{% endif %} while you keep working; read known files yourself.
+- Unfamiliar subsystem? Swarm it with {% if scoutAvailable %}parallel read-only `scout` subagents{% else %}parallel `{{toolRefs.task}}` subagents{% endif %} while you keep working; read only what you need to integrate their findings.
 {% else %}
 - Map unknown code via `{{toolRefs.task}}`, not reading file after file yourself. NEVER abandon phases under scope pressure: delegate, don't shrink.
 {% endif %}
