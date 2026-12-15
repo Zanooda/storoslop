@@ -36,6 +36,7 @@ provider "storoslop" {
 			// rule must carry a models selector to outrank it on dimensions and
 			// win the efforts/defaultLevel axes for this gateway.
 			models "*deepseek-v4.1-flash" {
+				delegation-bias "eager"
 				thinking-default-level "high"
 				thinking-efforts "low" "high" "xhigh" "max"
 				strip-image-input #false

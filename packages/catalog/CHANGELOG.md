@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Storoslop models now use eager parallel subagent delegation.
+
 ## [19.6.1] - 2026-12-14
 
 ### Fixed

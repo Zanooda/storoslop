@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Stronger system prompt guidance pushes the agent toward parallel subagent delegation.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added
