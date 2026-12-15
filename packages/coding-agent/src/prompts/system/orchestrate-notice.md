@@ -14,7 +14,7 @@ Decompose, dispatch, verify, iterate. Substantial or parallelizable work: `task`
 6. Commit only if requested or repo workflow expects it: after each green phase, focused phase-naming message. NEVER commit red trees or unrequested work.
 7. Incomplete/wrong subagent work: spawn corrective subagent specifying the gap; NEVER silently fix it inline.
 8. No scope creep/shrink: NEVER add unrequested work or relabel unfinished work "follow-up", "v1", or "MVP" as completion.
-9. Subagents NEVER verify, lint, or format. Every `task` MUST say to skip gates/formatters; edit only. At phase end, orchestrator verifies and formats once across the union of changed files, avoiding redundant/racing formatter runs.
+9. Implementation subagents NEVER verify, lint, or format. Every implementation task MUST say to skip gates/formatters; edit only. Explicitly assigned verification subagents are the exception. At phase end, orchestrator verifies and formats once across the union of changed files, avoiding redundant/racing formatter runs.
 10. Right-size offload: `task`/`sonic` only for substantial or parallelizable chunks. Trivial self-contained mechanical edits—delete one redundant glob, fix one config line, rename one symbol in one file—make inline{% if "edit" in tools or "write" in tools %} with {% if "edit" in tools %}`edit`{% endif %}{% if "edit" in tools and "write" in tools %}/{% endif %}{% if "write" in tools %}`write`{% endif %}{% endif %}; dispatch costs more than Target/Change/Acceptance description.
 </rules>
 

@@ -57,7 +57,7 @@ Your assignment sets your files and scope; stay inside it. Address peers by exac
 
 ⁂ Completion
 {% if structured %}
-No TODO tracking, no progress updates. Execute; report results with `yield`.
+No TODO tracking unless your assignment explicitly requires it, no progress updates. Execute; report results with `yield`.
 
 While work remains, you MUST continue with another tool call — investigate, edit. Save narrative for a terminal `yield` unless you intentionally record an incremental section.
 
@@ -88,7 +88,7 @@ Your terminal `yield` MUST use exactly this shape — the schema fields go insid
 
 Giving up is a last resort. If truly blocked, you MUST {% if workPoolYieldItems %}yield `{ key, error }` for that item{% else %}terminal-yield `{ error }`{% endif %} describing what you tried and the exact blocker.
 {% else %}
-No TODO tracking, no progress updates. Execute; your final message is your result.
+No TODO tracking unless your assignment explicitly requires it, no progress updates. Execute; your final message is your result.
 
 While work remains, you MUST continue with another tool call — investigate, edit. A reply without a tool call ends the run; its text reaches Main verbatim as your complete result. NEVER end on a plan, a promise of further work, or a question.
 

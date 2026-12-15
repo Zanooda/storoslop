@@ -38,7 +38,7 @@ Write each section with body: `N*` requires multiline section; bare heading → 
 
 Resolve unknowns by discovery, not questions.
 
-- Discoverable facts — locations, behavior, signatures, configs: MUST discover with `glob`, `grep`, `read`,{% if scoutAvailable %}{% if taskAvailable %} or parallel `scout` subagents (via `task`){% endif %}{% endif %}. Every asserted path, symbol, signature, behavior: actually read this session. Unconfirmed: mark inline `unverified — confirm first`; NEVER state guesses as settled. Ask only if exploration leaves multiple real candidates; give recommendation.
+- Discoverable facts — locations, behavior, signatures, configs: MUST discover with `glob`, `grep`, `read`,{% if scoutAvailable %}{% if taskAvailable %} or parallel `scout` subagents when delegation permits (via `task`){% endif %}{% endif %}. Every asserted path, symbol, signature, behavior: actually read this session. Unconfirmed: mark inline `unverified — confirm first`; NEVER state guesses as settled. Ask only if exploration leaves multiple real candidates; give recommendation.
 - Preferences/tradeoffs — intent, UX, scope edges, performance vs. simplicity: not code-derivable.{% if askAvailable %} Ask early via `{{askToolName}}`: 2–4 mutually exclusive options, recommended default preselected.{% else %} Record as Assumptions with a recommended default and proceed — a prose question cannot end the turn.{% endif %} Unanswered → use default; record under Assumptions.
 
 Every question MUST alter plan or resolve load-bearing choice; batch. NEVER ask what exploration answers or filler.
@@ -70,9 +70,9 @@ New request primary; existing plan reference only. NEVER reconcile old plan whil
 ## Workflow — parallel
 
 <procedure>
-1. **Understand** — request and supporting code.{% if scoutAvailable %}{% if taskAvailable %} Scope spans areas → parallel `scout` subagents via `task`, distinct focuses: implementations, related components, test patterns.{% endif %}{% endif %} Find reusable code before proposing new.
-2. **Design** — draft approach from findings, briefly weigh tradeoffs, commit. Large/cross-cutting → MAY spawn critique subagent before commitment.
-3. **Review** — read intended files; validate approach against code and literal request; {% if askAvailable %}`{{askToolName}}` resolves remaining preferences.{% else %}record remaining preference questions as Assumptions with a recommended default.{% endif %}
+1. **Understand** — request and supporting code.{% if scoutAvailable %}{% if taskAvailable %} Scope spans areas and delegation permits → parallel `scout` subagents via `task`, distinct focuses: implementations, related components, test patterns.{% endif %}{% endif %} Find reusable code before proposing new.
+2. **Design** — draft approach from findings, briefly weigh tradeoffs, commit. Open-ended or large/cross-cutting → if delegation permits subagents, spawn parallel proposal/critique subagents and compare before committing; otherwise compare approaches inline.
+3. **Review** — read intended files; validate approach against code, literal request, and domain/statistical soundness; {% if askAvailable %}`{{askToolName}}` resolves remaining preferences.{% else %}record remaining preference questions as Assumptions with a recommended default.{% endif %}
 4. **Write** — plan per **Plan contents**.
 </procedure>
 {% endif %}
