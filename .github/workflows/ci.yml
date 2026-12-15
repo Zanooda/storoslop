@@ -484,41 +484,58 @@ jobs:
               if-no-files-found: error
               retention-days: 1
 
-   # The remaining cross targets (arm64, musl and win32). Only
-   # release jobs consume them, so they build beside the TS fan-out instead of
-   # ahead of it: serially after the pair they held every test job back ~10
-   # min on native-changing main pushes. Non-PR only, like rust_validate;
-   # the build also keeps the remote cache warm for release runs.
+   # The remaining cross targets (arm64, musl and win32). Only release jobs
+   # consume them, so they build beside the TS fan-out instead of ahead of it.
+   # A matrix job per target keeps each heavy cdylib link alone on its runner
+   # (several in one invocation OOM the 14 GiB VM) while running the targets
+   # concurrently instead of serially. Per-target cache scopes with fallback to
+   # the shared `linux` scope avoid matrix jobs racing to save the same key.
+   # Non-PR only, like rust_validate; the build also keeps the cache warm for
+   # release runs.
    native_addons_cross:
-      name: Build native addons (bazel, cross targets)
+      name: Build native addon (bazel, ${{ matrix.addon }})
       if: github.event_name != 'pull_request'
       runs-on: ubuntu-22.04
+      strategy:
+         fail-fast: false
+         matrix:
+            include:
+               - { target: natives-linux-arm64, addon: linux-arm64 }
+               - { target: natives-linux-musl-arm64, addon: linux-musl-arm64 }
+               - { target: natives-linux-musl-x64, addon: linux-musl-x64 }
+               - { target: natives-win32-x64, addon: win32-x64 }
       steps:
          - uses: actions/checkout@v4
          - id: cache
            uses: ./.github/actions/bazel-cache
            with:
-              scope: linux
-         - name: Build cross-target native addons
+              scope: cross-${{ matrix.addon }}
+              fallback-scope: linux
+         - name: Build cross-target native addon
            run: |
               set -eo pipefail
               if [ "$(ulimit -Sn)" != unlimited ] && [ "$(ulimit -Sn)" -lt 65536 ]; then ulimit -Sn 65536 || true; fi
-              # One addon per invocation, for the OOM reason in native_addons.
               : > "$RUNNER_TEMP/bazel-build.log"
-              for target in $NATIVES_CROSS_TARGETS; do
-                bazelisk --bazelrc="${{ steps.cache.outputs.rc }}" build "//:$target" 2>&1 | tee -a "$RUNNER_TEMP/bazel-build.log"
-              done
+              bazelisk --bazelrc="${{ steps.cache.outputs.rc }}" build "//:${{ matrix.target }}" 2>&1 | tee "$RUNNER_TEMP/bazel-build.log"
+              mkdir -p "ci-natives/${{ matrix.target }}"
+              cp -L "bazel-bin/${{ matrix.target }}"/*.node "ci-natives/${{ matrix.target }}/"
          # The build lists must cover every addon in //:natives-all except the
          # host-only ones. Parsed from BUILD.bazel deliberately: a cquery would
          # analyse the filegroup and drag in the macOS SDK toolchain, which the
          # hosted Linux runner cannot fetch (Apple returns 403).
          - name: Check addon target lists cover natives-all
+           env:
+              BUILT_TARGET: ${{ matrix.target }}
            run: |
               set -euo pipefail
-              python3 - "$NATIVES_X64_TARGETS" "$NATIVES_CROSS_TARGETS" "$NATIVES_HOST_ONLY_TARGETS" <<'PY'
+              python3 - "$NATIVES_X64_TARGETS" "$NATIVES_CROSS_TARGETS" "$NATIVES_HOST_ONLY_TARGETS" "$BUILT_TARGET" <<'PY'
               import re, sys
               listed = set(" ".join(sys.argv[1:3]).split())
               host_only = set(sys.argv[3].split())
+              built = sys.argv[4]
+              if built not in listed:
+                  print(f"::error::matrix target {built} is missing from NATIVES_X64_TARGETS + NATIVES_CROSS_TARGETS")
+                  sys.exit(1)
               src = open("BUILD.bazel", encoding="utf-8").read()
               m = re.search(r'name = "natives-all",\s*srcs = \[(.*?)\]', src, re.S)
               if not m:
@@ -537,16 +554,14 @@ jobs:
            run: |
               summary=$(sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/bazel-build.log" | grep -E '[0-9]+ processes:' | tail -1 || true)
               echo "::notice title=Bazel build summary::${summary:-no process summary found}"
-         # Everything except the linux-x64 pair, which native_addons ships as
-         # its own small `natives-linux-x64` artifact.
-         - name: Upload remaining native addon artifacts
-           if: github.event_name != 'pull_request'
+         # Each matrix job uploads its own target artifact; native-artifacts
+         # downloads the per-target artifacts together via the native-addons-*
+         # pattern.
+         - name: Upload native addon artifact
            uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
            with:
-              name: native-addons
-              path: |
-                 bazel-bin/natives-*/*.node
-                 !bazel-bin/natives-linux-x64/*.node
+              name: native-addons-${{ matrix.addon }}
+              path: ci-natives/natives-*/*.node
               if-no-files-found: error
               retention-days: 1
 
