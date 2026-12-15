@@ -152,6 +152,7 @@ Type one of these words anywhere in a prompt. omp adds hidden instructions for t
 | `chillax` | Asks for brief reasoning. On models that accept a thinking level per message, it also drops to the lowest level the model supports. |
 | `orchestrate` | Tells omp to scope the whole task, hand independent parts to subagents in parallel, check each phase, and keep going until the request is done. |
 | `workflowz` | Tells omp to script a multi-agent workflow in code. Suited to broad research, reviews, and migrations. |
+| `ultracode` | Same workflow contract as `workflowz`; falls back to orchestrated parallel subagents when the eval tool is off. |
 | `jevify` | Tells omp to classify a long list in one batch with a fixed question, then read only the items that were flagged. Suited to commit audits and log triage. |
 
 ```text
@@ -159,6 +160,7 @@ ultrathink about the failure modes before changing this API
 chillax, the fix is a one-line config change
 orchestrate the migration described in docs/plan.md
 workflowz an adversarial review of the authentication changes
+ultracode audit every route handler for missing auth checks
 jevify the last 200 commits for changes unrelated to the refactor
 ```
 
@@ -174,7 +176,7 @@ Matching is strict, so that code and file names do not trigger a keyword by acci
 - The word must stand alone. Punctuation and quotes may touch it: `orchestrate,` counts. `orchestrated`, `orchestrate.ts`, and `orchestrate()` do not.
 - A keyword inside inline code, a fenced code block, or an HTML tag is ignored.
 - A keyword in a prompt template counts, because omp checks the expanded prompt.
-- `orchestrate` needs subagents, `jevify` needs the eval tool, and `workflowz` needs both. A keyword does nothing when a tool it needs is off.
+- `orchestrate` and `ultracode` need subagents, `jevify` needs the eval tool, and `workflowz` needs both. A keyword does nothing when a tool it needs is off.
 
 ### Turn keywords off
 
@@ -192,6 +194,7 @@ omp config set magicKeywords.ultrathink false   # one keyword
 | `magicKeywords.chillax` | `true` | Turns `chillax` on or off. |
 | `magicKeywords.orchestrate` | `true` | Turns `orchestrate` on or off. |
 | `magicKeywords.workflow` | `true` | Turns `workflowz` on or off. Note the key has no `z`. |
+| `magicKeywords.ultracode` | `true` | Turns `ultracode` on or off. |
 | `magicKeywords.jevify` | `true` | Turns `jevify` on or off. |
 
 ## Troubleshooting

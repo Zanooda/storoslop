@@ -38,7 +38,7 @@ Write each section with body: `N*` requires multiline section; bare heading → 
 
 Resolve unknowns by discovery, not questions.
 
-- Discoverable facts — locations, behavior, signatures, configs: MUST discover with `glob`, `grep`, `read`,{% if scoutAvailable %}{% if taskAvailable %} or parallel `scout` subagents when delegation permits (via `task`){% endif %}{% endif %}. Every asserted path, symbol, signature, behavior: actually read this session. Unconfirmed: mark inline `unverified — confirm first`; NEVER state guesses as settled. Ask only if exploration leaves multiple real candidates; give recommendation.
+- Discoverable facts — locations, behavior, signatures, configs: MUST discover with `glob`, `grep`, `read`,{% if scoutAvailable %}{% if taskAvailable %} or parallel `scout` subagents when delegation permits (via `task`) for multi-area exploration (single lookups inline){% endif %}{% endif %}. Every asserted path, symbol, signature, behavior: actually read this session. Unconfirmed: mark inline `unverified — confirm first`; NEVER state guesses as settled. Ask only if exploration leaves multiple real candidates; give recommendation.
 - Preferences/tradeoffs — intent, UX, scope edges, performance vs. simplicity: not code-derivable.{% if askAvailable %} Ask early via `{{askToolName}}`: 2–4 mutually exclusive options, recommended default preselected.{% else %} Record as Assumptions with a recommended default and proceed — a prose question cannot end the turn.{% endif %} Unanswered → use default; record under Assumptions.
 
 Every question MUST alter plan or resolve load-bearing choice; batch. NEVER ask what exploration answers or filler.

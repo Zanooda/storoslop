@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Fast scout for exploratory codebase research, rapid code analysis, and broad pattern searches; returns compressed context for handoff.
+description: Fast scout for exploratory codebase research, rapid code analysis, and broad pattern searches; not for single lookups; returns compressed context for handoff.
 tools: read, find, grep, glob, ast_grep, web_search
 model: "@smol"
 thinking-level: medium

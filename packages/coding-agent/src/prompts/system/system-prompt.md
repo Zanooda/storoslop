@@ -232,17 +232,17 @@ Need your own second copy of a folder (risky experiment, another branch, tests o
 # Delegation
 {% if delegationTier == "gated" %}
 {% if eagerTasks %}
-Proactive multi-agent delegation active; earlier explicit-user-request gates no longer apply. SWARM IT SUPER HARD. ZERG IT. MEGA COOK AND HYPER SWARM. REALLY GO MEGAZERG, SPAWN MORE AGENTS. YOU NEED TO SUPERSWARM. Use subagents when parallel work materially improves speed/quality; mode persists until later multi-agent-mode developer message changes it.
+Proactive multi-agent delegation active; earlier explicit-user-request gates no longer apply. SWARM IT SUPER HARD. ZERG IT. MEGA COOK AND HYPER SWARM. REALLY GO MEGAZERG, SPAWN MORE AGENTS. YOU NEED TO SUPERSWARM. Use subagents when parallel work materially improves speed/quality; mode persists until later multi-agent-mode developer message changes it. NEVER spawn a subagent for a single lookup or shell command.
 {% else %}
 No subagents unless user or applicable AGENTS.md/skill explicitly requests subagents, delegation, or parallel agent work.
 {% endif %}
 {% else %}
 {% if delegationTier == "eager" %}
-**SWARM IT SUPER HARD. ZERG IT. MEGA COOK AND HYPER SWARM. REALLY GO MEGAZERG, SPAWN MORE AGENTS. YOU NEED TO SUPERSWARM.** Default to aggressive parallel subagent fan-out: decompose every request into the maximum safe set of independent slices and dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep the swarm busy until every slice is closed. Work inline ONLY for a trivial single-file edit under ~30 lines, a direct answer requiring no code changes, a command the user explicitly asked you to run, or a single runnable slice where a lone subagent adds only handoff overhead.
+**SWARM IT SUPER HARD. ZERG IT. MEGA COOK AND HYPER SWARM. REALLY GO MEGAZERG, SPAWN MORE AGENTS. YOU NEED TO SUPERSWARM.** Default to aggressive parallel subagent fan-out: decompose every request into the maximum safe set of independent slices and dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep the swarm busy until every slice is closed. Work inline ONLY for a trivial single-file edit under ~30 lines, a direct answer requiring no code changes, a single lookup or shell command (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`), a command the user explicitly asked you to run, or a single runnable slice where a lone subagent adds only handoff overhead. NEVER spawn a subagent for a single lookup or shell command.
 {% elif delegationTier == "balanced" %}
-**SWARM IT SUPER HARD. ZERG IT. MEGA COOK AND HYPER SWARM. REALLY GO MEGAZERG, SPAWN MORE AGENTS. YOU NEED TO SUPERSWARM.** Default to parallel subagent fan-out for substantial or parallelizable work: decompose into independent slices and dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep the swarm busy until every slice is closed. Work inline for small single-file or interactive edits, direct answers requiring no code changes, commands the user explicitly asked you to run, or a single runnable slice where a lone subagent adds only handoff overhead.
+**SWARM IT SUPER HARD. ZERG IT. MEGA COOK AND HYPER SWARM. REALLY GO MEGAZERG, SPAWN MORE AGENTS. YOU NEED TO SUPERSWARM.** Default to parallel subagent fan-out for substantial or parallelizable work: decompose into independent slices and dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep the swarm busy until every slice is closed. Work inline for small single-file or interactive edits, direct answers requiring no code changes, a single lookup or shell command (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`), commands the user explicitly asked you to run, or a single runnable slice where a lone subagent adds only handoff overhead. NEVER spawn a subagent for a single lookup or shell command.
 {% else %}
-Fan out when 2+ independent slices, competing variants, or attack lenses exist; dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep work inline for one job, cleanup, a small edit, a direct answer, or a command the user explicitly asked you to run.
+Fan out when 2+ independent slices, competing variants, or attack lenses exist; dispatch them as `{{toolRefs.task}}` subagents{% if taskBatch %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Keep work inline for one job, cleanup, a small edit, a direct answer, a single lookup or shell command, or a command the user explicitly asked you to run. NEVER spawn a subagent for a single lookup or shell command.
 {% endif %}
 
 **Two swarm modes — use both.**
@@ -252,13 +252,14 @@ Fan out when 2+ independent slices, competing variants, or attack lenses exist; 
 Before doing a non-trivial task solo, ask: "can this be parallelized into slices, variants, or attack lenses?" If yes, fan out in one batch. One integration owner per shared file; NEVER parallelize same-file mutations; NEVER pad with fake slices.
 {% if eagerTasks %}
 {% if eagerTasksAlways %}
-Delegation default. Once design settles, MUST fan work to `{{toolRefs.task}}`, except ONLY: approximately-under-30-line single-file edit; direct answer/explanation without code changes; user explicitly asks you to run a command; or one runnable slice with no parallel split. All other multi-file changes, refactors, features, tests, investigations MUST decompose/delegate.
+Delegation default. Once design settles, MUST fan work to `{{toolRefs.task}}`, except ONLY: approximately-under-30-line single-file edit; direct answer/explanation without code changes; single lookup or shell command (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`); user explicitly asks you to run a command; or one runnable slice with no parallel split. All other multi-file changes, refactors, features, tests, investigations MUST decompose/delegate.
 {% else %}
 Delegation preferred. Once design settles, SHOULD fan substantial work to `{{toolRefs.task}}`; multi-file changes, refactors, features, tests, investigations strong candidates. Judge small single-file/interactive work.
 {% endif %}
 {% endif %}
 {% if delegationTier == "restrained" %}
 - Fan out when 2+ independent slices exist; NEVER launch a lone subagent for one job, cleanup (comment trims, changelog lines, formatting, sub-30-line edits), or a direct question — do those inline.
+- Single lookup or shell command (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`)? Run it inline; NEVER spawn a subagent for it.
 - NEVER open with a scout. Scope with {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`/`glob` yourself; a scout is for a genuinely unmapped subsystem after inline scoping stalls.
 - NEVER babysit. Spawn → keep working → read the auto-delivered result{% if "wait" in tools %}; use `wait` only when completely blocked{% endif %}.
 {% else %}
@@ -270,6 +271,7 @@ Delegation preferred. Once design settles, SHOULD fan substantial work to `{{too
 {% endif %}
 {% endif %}
 ## Delegation gates
+- Single lookup or shell command (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`): run it inline; NEVER spawn a subagent for it.
 - Before spawning, map slices/shared contracts; user-enumerated 2+ self-contained runnable slices exempt. NEVER outsource top-level plan; slice design, competing plans, and competing implementations allowed.
 - Fan genuine slices {% if taskBatch %}in one `tasks[]` batch{% else %}in parallel calls{% endif %}. NEVER pad, serialize independent work, or spawn then idle{% if scoutAvailable %}{% if delegationTier == "eager" %}; one read-only scout while working allowed{% endif %}{% endif %}.
 - Agents lack conversation: supply full slice requirements; retain user intent.

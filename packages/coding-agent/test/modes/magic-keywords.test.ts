@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
 	MAGIC_KEYWORDS,
 	renderOrchestrateNotice,
+	renderUltracodeNotice,
 	renderWorkflowNotice,
 } from "@oh-my-pi/pi-coding-agent/modes/magic-keywords";
 
@@ -45,6 +46,28 @@ describe("orchestrate notice", () => {
 		const editOnly = renderOrchestrateNotice({ tools: ["read", "edit"] });
 		expect(editOnly).toContain("with `edit`");
 		expect(editOnly).not.toContain("`edit`/`write`");
+	});
+});
+
+describe("ultracode notice", () => {
+	const base = {
+		tools: ["task", "eval"],
+		scoutAvailable: true,
+		evalTools: true,
+		py: true,
+		js: true,
+		freshAgents: false,
+		perCallModel: false,
+	};
+
+	it("uses the deterministic workflow contract when eval is active", () => {
+		expect(renderUltracodeNotice(base)).toContain("Default to `workpool()`");
+	});
+
+	it("falls back to the orchestration contract when eval is inactive", () => {
+		const notice = renderUltracodeNotice({ ...base, tools: ["read", "task"] });
+		expect(notice).toContain("orchestrator");
+		expect(notice).not.toContain("`workpool()`");
 	});
 });
 

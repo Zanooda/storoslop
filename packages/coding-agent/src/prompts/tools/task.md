@@ -14,6 +14,13 @@ BLOCKING agents return inline.
 
 {{asyncGuidance}}
 
+A subagent is for substantial, self-contained work or independent parallel slices. NEVER spawn a subagent for a single lookup or shell command (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`): run it inline.
+{% if eagerDelegation %}
+
+# Fan-out
+Default to parallel fan-out for substantial, independent work: split slices and spawn them together{% if batchEnabled %} in one `tasks[]` batch{% else %} in parallel calls{% endif %}. Work inline only for a trivial single-file edit, a single lookup or command, or a single slice with no parallel split.
+{% endif %}
+
 # Inputs
 - `agent`: most specific{% if batchEnabled %}, inside each `tasks[]` item, NEVER at the top level{% endif %}.
   - Omit only for the default (`{{defaultAgent}}`); NEVER name it.

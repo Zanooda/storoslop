@@ -12,6 +12,7 @@ import { buildNamedToolChoice } from "../utils/tool-choice";
 import type { AgentSessionEvent } from "./agent-session-events";
 import type { SessionManager } from "./session-manager";
 
+import { delegationBiasForModel, resolveEagerTaskPolicy } from "../task/prompt-policy";
 import { cfgTaskBatch, cfgTaskEager } from "../task/settings";
 import {
 	cfgTodoEager,
@@ -226,7 +227,11 @@ export class TodoTracker {
 
 	/** Builds the first-turn eager task-delegation prelude. */
 	createEagerTaskPrelude(promptText: string | undefined): AgentMessage | undefined {
-		if (cfgTaskEager.get(this.#host.settings) !== "always") return undefined;
+		const policy = resolveEagerTaskPolicy(
+			cfgTaskEager.get(this.#host.settings),
+			delegationBiasForModel(this.#host.model()),
+		);
+		if (!policy.eagerTasksAlways) return undefined;
 		if (this.#host.agentKind() === "sub" || this.#host.planModeEnabled()) return undefined;
 		if (promptText !== undefined) {
 			if (this.#host.agent.state.messages.some(message => message.role === "user")) return undefined;

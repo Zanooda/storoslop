@@ -60,6 +60,7 @@ import { getPerCallModelAdvertisement, type PerCallModelAdvertisement } from "./
 import { generateTaskName } from "./name-generator";
 import { AgentOutputManager } from "./output-manager";
 import { mapWithConcurrencyLimitAllSettled, Semaphore } from "./parallel";
+import { sessionDelegationBias } from "./prompt-policy";
 import { renderStepsBrief } from "./steps";
 import { repairTaskParams } from "./repair-args";
 import {
@@ -156,6 +157,7 @@ interface TaskDescriptionOptions {
 	applyIsolatedChanges: boolean;
 	disabledAgents: string[];
 	batchEnabled: boolean;
+	eagerDelegation: boolean;
 	effortEnabled: boolean;
 	perCallModelEnabled: boolean;
 	perCallModelAdvertisement?: PerCallModelAdvertisement;
@@ -214,6 +216,7 @@ function renderDescription(options: TaskDescriptionOptions): string {
 		isolationEnabled: options.isolationEnabled,
 		applyIsolatedChanges: options.applyIsolatedChanges,
 		batchEnabled: options.batchEnabled,
+		eagerDelegation: options.eagerDelegation,
 		effortEnabled: options.effortEnabled,
 		perCallModelEnabled: options.perCallModelEnabled,
 		perCallModelAdvertisement: options.perCallModelAdvertisement,
@@ -951,6 +954,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			applyIsolatedChanges: cfgTaskIsolationApply.get(this.session.settings),
 			disabledAgents,
 			batchEnabled: this.#isBatchEnabled(),
+			eagerDelegation: sessionDelegationBias(this.session) === "eager",
 			effortEnabled: cfgTaskEnableEffort.get(this.session.settings),
 			perCallModelEnabled: perCallModel,
 			perCallModelAdvertisement,

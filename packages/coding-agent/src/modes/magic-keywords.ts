@@ -84,6 +84,13 @@ export function renderWorkflowNotice({
 	return prompt.render(workflowNotice, { tools, scoutAvailable, evalTools, py, js, freshAgents, perCallModel }).trim();
 }
 
+/** Hidden notice for "ultracode": the deterministic workflow contract, or orchestration when eval is inactive. */
+export function renderUltracodeNotice(context: MagicKeywordContext): string {
+	return context.tools.includes("eval")
+		? renderWorkflowNotice(context)
+		: renderOrchestrateNotice({ tools: context.tools });
+}
+
 export const MAGIC_KEYWORDS = [
 	{
 		id: "ultrathink",
@@ -124,6 +131,17 @@ export const MAGIC_KEYWORDS = [
 		description: "Let standalone workflowz append its hidden eval workflow notice",
 		requires: ["task", "eval"],
 		notice: renderWorkflowNotice,
+	},
+	{
+		id: "ultracode",
+		word: "ultracode",
+		hue: [270, 390],
+		label: "Ultracode Keyword",
+		description:
+			"Let standalone ultracode append the deterministic multi-subagent workflow notice (orchestration when eval is inactive)",
+		// The workflow contract needs `task`; eval decides between workpool workflows and the orchestration contract.
+		requires: ["task"],
+		notice: renderUltracodeNotice,
 	},
 	{
 		id: "jevify",

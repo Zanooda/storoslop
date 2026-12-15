@@ -337,6 +337,10 @@ describe("system prompt tool inventory", () => {
 		expect(await rules("restrained", true)).toEqual([1, 0, 0]);
 		expect(await rules("restrained", false)).toEqual([0, 0, 1]);
 		expect(await rules("gated", true)).toEqual([0, 0, 0]);
+		for (const delegationBias of ["eager", "balanced", "restrained"] as const) {
+			const { blocks } = await prompt({ toolNames: ["read", "task"], delegationBias, eagerTasks: false });
+			expect(blocks[0]).toContain("NEVER spawn a subagent for a single lookup or shell command.");
+		}
 	});
 
 	it("appends each advertised prelude's guidance as its own block, keeping preludes out of the inventory", async () => {

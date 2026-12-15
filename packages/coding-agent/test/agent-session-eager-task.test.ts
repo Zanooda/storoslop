@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { Message } from "@oh-my-pi/pi-ai";
+import type { Message, Model } from "@oh-my-pi/pi-ai";
 import type { MockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -49,7 +50,7 @@ describe("AgentSession eager task prelude", () => {
 
 	function create(
 		overrides: Record<string, unknown> = {},
-		config: { agentId?: string; agentKind?: "main" | "sub"; taskWireName?: string } = {},
+		config: { agentId?: string; agentKind?: "main" | "sub"; taskWireName?: string; model?: Model } = {},
 	): { session: AgentSession; mock: MockModel } {
 		const settings = { "task.eager": "always", "todo.enabled": false, "todo.eager": "default", ...overrides };
 		const tools = [mockTool("task", config.taskWireName), mockTool("bash")];
@@ -67,6 +68,7 @@ describe("AgentSession eager task prelude", () => {
 			mock: { handler: { content: ["done"] } },
 			settings,
 			tools,
+			model: config.model,
 			agent: { convertToLlm, getToolChoice: () => created.session.nextToolChoiceDirective() },
 			config: { agentId: config.agentId, agentKind: config.agentKind },
 		});
@@ -85,6 +87,7 @@ describe("AgentSession eager task prelude", () => {
 		expect(toolChoice).toBeUndefined();
 		expect(roles).toEqual(["developer", "user"]);
 		expect(texts[0]).toContain("`task`");
+		expect(texts[0]).toContain("NEVER spawn a subagent for a single lookup or shell command");
 		expect(texts.filter(text => text.includes(PROMPT))).toEqual([PROMPT]);
 	});
 
@@ -94,6 +97,19 @@ describe("AgentSession eager task prelude", () => {
 		await session.navigateTree(session.getUserMessagesForBranching()[0]!.entryId);
 		await session.prompt("what does the parser do?");
 		expect(request(mock, 1).texts).toEqual(["what does the parser do?"]);
+	});
+
+	it("prepends the hidden task reminder for an eager model under task.eager default", async () => {
+		const model = getBundledModel("storoslop", "deepseek-v4.1-flash");
+		if (!model) throw new Error("Expected bundled storoslop model");
+		harness.authStorage.keys.setRuntime("storoslop", "test-key");
+		const { session, mock } = create({ "task.eager": "default" }, { model });
+		await session.prompt(PROMPT);
+
+		const { roles, texts } = request(mock);
+		expect(roles).toEqual(["developer", "user"]);
+		expect(texts[0]).toContain("`task`");
+		expect(texts[1]).toBe(PROMPT);
 	});
 
 	it.each([

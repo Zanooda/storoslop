@@ -56,6 +56,9 @@ describe("AgentSession magic keyword settings", () => {
 		["please workflowz this", [], []],
 		["please orchestrate this", [], []],
 		["please workflowz this", ["task"], []],
+		["please ultracode this", ["task", "eval"], ["ultracode-notice"]],
+		["please ultracode this", ["task"], ["ultracode-notice"]],
+		["please ultracode this", [], []],
 		["jevify this commit", ["task"], []],
 		["jevify this commit", ["eval"], ["jevify-notice"]],
 	] as const)("%s with tools %j appends notices %j", async (text, toolNames, expected) => {

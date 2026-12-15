@@ -273,7 +273,8 @@ export const cfgTaskEager = register({
 			{
 				value: "default",
 				label: "Default",
-				description: "Uses the selected model's policy; some models require an explicit delegation request",
+				description:
+					"Uses the selected model's policy; an eager model gets the full delegation guidance and first-turn reminder",
 			},
 			{ value: "preferred", label: "Preferred", description: "Adds delegation guidance to the system prompt" },
 			{ value: "always", label: "Always", description: "Prompt guidance plus a first-turn delegation reminder" },

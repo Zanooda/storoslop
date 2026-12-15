@@ -340,6 +340,7 @@ Standalone, lowercase words opt a turn into specialized agent behavior:
 - `chillax` — request brief reasoning; on models with per-message effort, drop thinking to the lowest effort, even mid-turn.
 - `orchestrate` — run substantial independent work through parallel subagents and verify each phase.
 - `workflowz` — build a deterministic multi-subagent workflow with the active `task` tool.
+- `ultracode` — build a deterministic workflow through the `eval` workpool when available, else orchestrate with parallel subagents.
 
 They trigger only in prose, not inside code spans, fenced code blocks, XML/HTML sections, identifiers, or paths. See [Magic keywords](docs/magic-keywords.md) for exact matching rules and configuration.
 

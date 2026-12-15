@@ -1,16 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
+import type { Model } from "@oh-my-pi/pi-ai";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 
-function createSession(cwd: string, settings: Settings): ToolSession {
+function createSession(cwd: string, settings: Settings, model?: Model): ToolSession {
 	return {
 		cwd,
 		hasUI: false,
 		settings,
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
+		...(model ? { getActiveModel: () => model } : {}),
 	};
 }
 
@@ -44,6 +47,20 @@ describe("task description agent tool grants", () => {
 		// Unrestricted agents get the full toolset; no grant is advertised.
 		expect(line("task")).toStartWith("- `task`");
 		expect(line("task")).not.toContain("tools:");
+	});
+
+	it("keeps single lookups inline and adds the eager fan-out block only for eager models", async () => {
+		const eager = getBundledModel("storoslop", "deepseek-v4.1-flash");
+		const balanced = getBundledModel("anthropic", "claude-sonnet-4-5");
+		if (!eager || !balanced) throw new Error("Expected bundled test models");
+		const eagerTool = await TaskTool.create(createSession("/tmp/omp-task-desc-eager", Settings.isolated(), eager));
+		expect(eagerTool.description).toContain("NEVER spawn a subagent for a single lookup or shell command");
+		expect(eagerTool.description).toContain("# Fan-out");
+		const balancedTool = await TaskTool.create(
+			createSession("/tmp/omp-task-desc-balanced", Settings.isolated(), balanced),
+		);
+		expect(balancedTool.description).toContain("NEVER spawn a subagent for a single lookup or shell command");
+		expect(balancedTool.description).not.toContain("# Fan-out");
 	});
 
 	it("names the ordered model candidates each agent runs on, through its override or role", async () => {

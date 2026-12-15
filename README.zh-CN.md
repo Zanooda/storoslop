@@ -337,6 +337,7 @@ Eval 的 `computer` 辅助方法——`computer.window(...)`、`win.screenshot()
 - `chillax` — 要求简短推理；在支持逐消息思考强度的模型上，将思考强度降到最低，回合进行中也会生效。
 - `orchestrate` — 通过并行子智能体完成大量相互独立的工作，并逐阶段验证。
 - `workflowz` — 使用当前的 `task` 工具构建确定性的多子智能体工作流。
+- `ultracode` — 使用 `eval` 工作池构建确定性工作流，不可用时回退为并行子智能体编排。
 
 它们只在普通文字中触发，不会在代码片段、围栏代码块、XML/HTML 区块、标识符或路径中触发。精确的匹配规则和配置见 [Magic keywords](docs/magic-keywords.md)。
 

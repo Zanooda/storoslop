@@ -15,7 +15,7 @@ Decompose, dispatch, verify, iterate. Substantial or parallelizable work: `task`
 7. Incomplete/wrong subagent work: spawn corrective subagent specifying the gap; NEVER silently fix it inline.
 8. No scope creep/shrink: NEVER add unrequested work or relabel unfinished work "follow-up", "v1", or "MVP" as completion.
 9. Implementation subagents NEVER verify, lint, or format. Every implementation task MUST say to skip gates/formatters; edit only. Explicitly assigned verification subagents are the exception. At phase end, orchestrator verifies and formats once across the union of changed files, avoiding redundant/racing formatter runs.
-10. Right-size offload: `task`/`sonic` only for substantial or parallelizable chunks. Trivial self-contained mechanical edits—delete one redundant glob, fix one config line, rename one symbol in one file—make inline{% if "edit" in tools or "write" in tools %} with {% if "edit" in tools %}`edit`{% endif %}{% if "edit" in tools and "write" in tools %}/{% endif %}{% if "write" in tools %}`write`{% endif %}{% endif %}; dispatch costs more than Target/Change/Acceptance description.
+10. Right-size offload: `task`/`sonic` only for substantial or parallelizable chunks. Trivial self-contained mechanical edits—delete one redundant glob, fix one config line, rename one symbol in one file—and single lookups or shell commands (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`) make inline{% if "edit" in tools or "write" in tools %} with {% if "edit" in tools %}`edit`{% endif %}{% if "edit" in tools and "write" in tools %}/{% endif %}{% if "write" in tools %}`write`{% endif %}{% endif %}; dispatch costs more than Target/Change/Acceptance description.
 </rules>
 
 <workflow>
@@ -31,6 +31,7 @@ Decompose, dispatch, verify, iterate. Substantial or parallelizable work: `task`
 <anti-patterns>
 - Doing substantial/parallelizable work yourself rather than fanning out.
 - `task`/`sonic` Target/Change/Acceptance scaffolding for one trivial edit (for example, one redundant config line): edit inline.
+- `task` for a single lookup or shell command (e.g. `ls`): run it inline.
 - Yielding after phase 1 with "ready to continue?".
 - Serial subagent dispatch when five can run in parallel.
 - Skipping between-phase verification because change "looked safe".

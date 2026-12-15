@@ -14,7 +14,7 @@ const CONFLICT = "systemPromptTemplate cannot be combined with a literal custom 
 let kit: LeanSessionKit;
 const originalAgentDir = getAgentDir();
 beforeEach(() => {
-	kit = new LeanSessionKit("omp-sdk-system-prompt-template-", { keys: ["openai"] });
+	kit = new LeanSessionKit("omp-sdk-system-prompt-template-", { keys: ["openai", "storoslop"] });
 	// User-level SYSTEM.md / SYSTEM_TEMPLATE.md come from the global agent dir and outrank the templates under test.
 	setAgentDir(kit.dir.join("global-agent"));
 });
@@ -74,6 +74,22 @@ describe("SDK systemPrompt replacements", () => {
 		const render = async (taskDepth: number) => {
 			const session = await start(
 				{ systemPrompt: prompt => prompt, settings: Settings.isolated({ "task.eager": "always" }), taskDepth },
+				"{% if eagerTasks %}EAGER{% else %}MODEL_POLICY{% endif %}",
+			);
+			return session.systemPrompt.join("\n\n");
+		};
+		expect(await render(0)).toContain("EAGER");
+		const subagentPrompt = await render(1);
+		expect(subagentPrompt).toContain("MODEL_POLICY");
+		expect(subagentPrompt).not.toContain("EAGER");
+	});
+
+	it("follows an eager model's delegation policy under task.eager default for the main agent only", async () => {
+		const model = getBundledModel("storoslop", "deepseek-v4.1-flash");
+		if (!model) throw new Error("Expected bundled storoslop model");
+		const render = async (taskDepth: number) => {
+			const session = await start(
+				{ model, settings: Settings.isolated(), taskDepth },
 				"{% if eagerTasks %}EAGER{% else %}MODEL_POLICY{% endif %}",
 			);
 			return session.systemPrompt.join("\n\n");

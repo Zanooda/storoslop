@@ -22,5 +22,5 @@ After every subtask finishes, do yourself:
 {% endfor %}
 {% endif %}
 
-Settle cross-subtask contracts first, then delegate the subtasks in ONE parallel `{{taskTool}}` call, with the context in each assignment. The split is a guess: merge subtasks you find coupled; NEVER split one further.
+Settle cross-subtask contracts first, then delegate the subtasks in ONE parallel `{{taskTool}}` call, with the context in each assignment. The split is a guess: merge subtasks you find coupled; NEVER split one further. Trivial lookups or shell commands (e.g. `ls`, `pwd`, one `glob`/`grep`/`read`) stay inline; delegate only substantial subtasks.
 </system-reminder>

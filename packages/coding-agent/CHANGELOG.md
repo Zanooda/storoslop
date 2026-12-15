@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `ultracode` magic keyword for deterministic multi-subagent workflows through `eval` workpools, with an orchestration fallback when `eval` is inactive.
+
+### Changed
+
+- Models with an eager delegation bias now activate the hard eager-task prompt guidance and first-turn delegation reminder under the default `task.eager` setting, and the `task` tool description carries an eager fan-out reminder.
+- Delegation guidance keeps single lookups and shell commands such as `ls` inline and out of subagent spawns.
+
 ## [1.6.1] - 2026-12-15
 
 ### Changed
