@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
+### Changed
+
+- storoslop now uses append-only context so prompt caches stay warm, and its bundled `deepseek-v4.1-flash` pricing is synced to $0.15 input, $0.60 output and $0.003 cached-read per million tokens
+
 ## [19.6.1] - 2026-12-14
 
 ### Fixed
@@ -2931,12 +2937,6 @@
 ### Removed
 
 - Removed the runtime enrichment layer: `enrichModelThinking` (and its non-enumerable memo-slot cache), `refreshModelThinking`, `modelOmitsReasoningEffort`, and the `model-thinking` re-exports of generator-only policies. Thinking metadata is resolved exactly once inside `buildModel`; runtime helpers (`getSupportedEfforts`, `clampThinkingLevelForModel`, `requireSupportedEffort`, the effort mappers) are pure field reads.
-
-## [1.5.0] - 2026-12-14
-
-### Changed
-
-- storoslop now uses append-only context so prompt caches stay warm, and its bundled `deepseek-v4.1-flash` pricing is synced to $0.15 input, $0.60 output and $0.003 cached-read per million tokens
 
 ## [1.4.1] - 2026-11-22
 
