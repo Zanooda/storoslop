@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `hello` frames accept `entryLimit`, `welcome` frames report `totalEntryCount`, and `history`/`history-chunk` frames page older transcript entries; hosts advertise the `history` feature.
+
 ## [1.6.3] - 2026-12-15
 
 ### Added

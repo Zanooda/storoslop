@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Collab guests can request paged transcript history: `hello.entryLimit` caps the initial snapshot, `welcome.totalEntryCount` reports the full transcript size, and `history`/`history-chunk` frames load older entries on demand.
+
 ## [1.6.3] - 2026-12-15
 
 ### Added
