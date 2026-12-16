@@ -33,7 +33,7 @@ it("advertises the files feature in welcome", async () => {
 	const guest = (await startHost(ctx)).join("panel", true);
 	await waitFor(() => guest.frames.some(frame => frame.t === "welcome"), "the guest was never welcomed");
 	const welcome = guest.frames.find(frame => frame.t === "welcome");
-	expect(welcome).toMatchObject({ t: "welcome", features: ["files"] });
+	expect(welcome).toMatchObject({ t: "welcome", features: ["files", "history"] });
 }, 20_000);
 
 it("saves prompt files inside the artifacts uploads dir with sanitized names and advertises them in the prompt", async () => {
