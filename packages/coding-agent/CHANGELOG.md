@@ -2,15 +2,11 @@
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-16
+
 ### Added
 
 - Collab guests can request paged transcript history: `hello.entryLimit` caps the initial snapshot, `welcome.totalEntryCount` reports the full transcript size, and `history`/`history-chunk` frames load older entries on demand.
-
-## [1.6.3] - 2026-12-15
-
-### Added
-
-- Collab guests can attach files to prompts; the host saves them as session upload artifacts and includes their paths in the prompt.
 
 ## [19.6.1] - 2026-12-14
 
@@ -971,6 +967,12 @@
 - On Windows, sessions started in a temp folder with an 8.3 short path no longer split across two folders ([#18305](https://github.com/can1357/oh-my-pi/issues/18305), [#21127](https://github.com/can1357/oh-my-pi/pull/21127) by [@koeria](https://github.com/koeria))
 - Browser fixes: URL queries and credentials are hidden in summaries, Chrome panel and profile tab handling is corrected, named CDP opens attach only matching tabs, `frame.ariaSnapshot` respects `diff`, and cmux `requests` accepts globs ([#17724](https://github.com/can1357/oh-my-pi/issues/17724), [#20447](https://github.com/can1357/oh-my-pi/issues/20447), [#20293](https://github.com/can1357/oh-my-pi/pull/20293) by [@xiaolikt](https://github.com/xiaolikt), [#20865](https://github.com/can1357/oh-my-pi/issues/20865), [#16621](https://github.com/can1357/oh-my-pi/issues/16621), [#16622](https://github.com/can1357/oh-my-pi/issues/16622), [#21007](https://github.com/can1357/oh-my-pi/pull/21007) by [@H4vC](https://github.com/H4vC))
 - Table chart fixes for column sizing, label wrapping, day-first dates, non-ASCII units and spurious comparison charts ([#16331](https://github.com/can1357/oh-my-pi/issues/16331))
+
+## [1.6.3] - 2026-12-15
+
+### Added
+
+- Collab guests can attach files to prompts; the host saves them as session upload artifacts and includes their paths in the prompt.
 
 ## [1.6.2] - 2026-12-15
 
