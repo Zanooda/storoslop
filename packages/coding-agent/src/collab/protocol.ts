@@ -82,6 +82,8 @@ export type CollabFrame =
 			 * (or a chunk arrives with `final: true`).
 			 */
 			entryCount: number;
+			/** Total filtered wire entries available before the initial snapshot was sliced. */
+			totalEntryCount?: number;
 			/** True when this peer joined through a read-only (view) link. */
 			readOnly?: boolean;
 			/** Optional host capabilities; guests gate optional prompt fields on this list. */
@@ -96,6 +98,8 @@ export type CollabFrame =
 	 * guest can finalize the replica session.
 	 */
 	| { t: "snapshot-chunk"; entries: SessionEntry[]; final: boolean }
+	/** Older history page; chunked with `final` on the last chunk and `hasMore` for older entries. */
+	| { t: "history-chunk"; reqId: number; entries: SessionEntry[]; final: boolean; hasMore: boolean }
 	| { t: "entry"; entry: SessionEntry }
 	| { t: "event"; event: AgentSessionEvent }
 	| { t: "state"; state: CollabSessionState }
@@ -141,11 +145,22 @@ const SNAPSHOT_CHUNK_FIELDS: FrameFields<"snapshot-chunk"> = {
 	entries: "entries",
 	final: "final",
 };
+const HISTORY_CHUNK_FIELDS: FrameFields<"history-chunk"> = {
+	t: "history-chunk",
+	reqId: "reqId",
+	entries: "entries",
+	final: "final",
+	hasMore: "hasMore",
+};
 
 const ENTRY_FRAME_HEAD = `{"t":"${ENTRY_FIELDS.t}","${ENTRY_FIELDS.entry}":`;
 const EVENT_FRAME_HEAD = `{"t":"${EVENT_FIELDS.t}","${EVENT_FIELDS.event}":`;
 const SNAPSHOT_CHUNK_HEAD = `{"t":"${SNAPSHOT_CHUNK_FIELDS.t}","${SNAPSHOT_CHUNK_FIELDS.entries}":[`;
 const SNAPSHOT_CHUNK_FINAL = `],"${SNAPSHOT_CHUNK_FIELDS.final}":`;
+const HISTORY_CHUNK_HEAD = `{"t":"${HISTORY_CHUNK_FIELDS.t}","${HISTORY_CHUNK_FIELDS.reqId}":`;
+const HISTORY_CHUNK_ENTRIES = `,"${HISTORY_CHUNK_FIELDS.entries}":[`;
+const HISTORY_CHUNK_PAGE = `],"${HISTORY_CHUNK_FIELDS.final}":`;
+const HISTORY_CHUNK_MORE = `,"${HISTORY_CHUNK_FIELDS.hasMore}":`;
 
 /** The single construction point of {@link EncodedFrame}. */
 function encodedFrame(json: string): EncodedFrame {
@@ -169,6 +184,18 @@ export function encodeEventFrame(eventJson: string): EncodedFrame {
 /** `{ t: "snapshot-chunk", entries, final }` from each entry's JSON. */
 export function encodeSnapshotChunk(entryJsons: readonly string[], final: boolean): EncodedFrame {
 	return encodedFrame(`${SNAPSHOT_CHUNK_HEAD}${entryJsons.join(",")}${SNAPSHOT_CHUNK_FINAL}${final}}`);
+}
+
+/** `{ t: "history-chunk", reqId, entries, final, hasMore }` from each entry's JSON. */
+export function encodeHistoryChunk(
+	reqId: number,
+	entryJsons: readonly string[],
+	final: boolean,
+	hasMore: boolean,
+): EncodedFrame {
+	return encodedFrame(
+		`${HISTORY_CHUNK_HEAD}${JSON.stringify(reqId)}${HISTORY_CHUNK_ENTRIES}${entryJsons.join(",")}${HISTORY_CHUNK_PAGE}${final}${HISTORY_CHUNK_MORE}${hasMore}}`,
+	);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

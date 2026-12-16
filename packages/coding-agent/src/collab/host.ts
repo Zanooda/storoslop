@@ -48,6 +48,7 @@ import {
 	encodeEntryFrame,
 	encodeEventFrame,
 	encodeFrame,
+	encodeHistoryChunk,
 	encodeSnapshotChunk,
 	type EncodedFrame,
 	formatCollabLink,
@@ -277,8 +278,58 @@ const TRANSCRIPT_ENTRY_TOO_LARGE_ERROR = `transcript entry exceeds transcript fe
  * and the seal step care about — not UTF-16 code units (#11433).
  */
 const SNAPSHOT_CHUNK_BYTES = 512 * 1024;
+/** Upper bound for a guest's requested initial snapshot and history page limits. */
+const MAX_ENTRY_LIMIT = 500;
 const MAX_PENDING_UI_REQUESTS = 64;
 const RESYNC_MESSAGE = "the host discarded your backlog; rejoin to resync";
+
+/** Optional hello `entryLimit`: ignore invalid/non-positive values and bound sane limits. */
+function normalizeEntryLimit(value: unknown): number | undefined {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+	return Math.max(1, Math.min(Math.floor(value), MAX_ENTRY_LIMIT));
+}
+
+/** History page `limit`: clamp to one entry at minimum and the shared maximum. */
+function normalizeHistoryLimit(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+	return Math.max(1, Math.min(Math.floor(value), MAX_ENTRY_LIMIT));
+}
+
+interface SerializedEntries {
+	json: string[];
+	bytes: number[];
+}
+
+/**
+ * Lazily slice pre-serialized entries into byte-bounded batches, keeping each
+ * entry atomic (an oversized entry travels alone). The last batch is `final`,
+ * including a single empty batch for an empty input. Consumed entry strings are
+ * released as their frame is built.
+ */
+function* chunkEncodedEntries(
+	entries: SerializedEntries,
+	maxBytes: number,
+): Generator<{ json: string[]; final: boolean }> {
+	const { json, bytes } = entries;
+	if (json.length === 0) {
+		yield { json: [], final: true };
+		return;
+	}
+	let i = 0;
+	while (i < json.length) {
+		const start = i;
+		let batchBytes = 0;
+		while (i < json.length) {
+			const entryBytes = bytes[i] ?? 0;
+			if (i > start && batchBytes + entryBytes > maxBytes) break;
+			batchBytes += entryBytes;
+			i++;
+		}
+		const batch = json.slice(start, i);
+		json.fill("", start, i);
+		yield { json: batch, final: i >= json.length };
+	}
+}
 /**
  * Outcome of {@link CollabHost.requestGuestUi}. `answered` carries the guest's
  * response (an `undefined` value is a genuine guest cancel); `unavailable`
@@ -1063,7 +1114,10 @@ export class CollabHost {
 		if (!this.#guestTrafficAllowed()) return;
 		switch (frame.t) {
 			case "hello":
-				this.#handleHello(frame.name, frame.proto, frame.writeToken, fromPeer);
+				this.#handleHello(frame.name, frame.proto, frame.writeToken, frame.entryLimit, fromPeer);
+				break;
+			case "history":
+				this.#handleHistory(frame.reqId, frame.before, frame.limit, fromPeer);
 				break;
 			case "prompt":
 				if (this.#rejectWhileStarting("prompting", fromPeer)) break;
@@ -1127,7 +1181,13 @@ export class CollabHost {
 		return true;
 	}
 
-	#handleHello(name: string, proto: number, writeToken: string | undefined, fromPeer: number): void {
+	#handleHello(
+		name: string,
+		proto: number,
+		writeToken: string | undefined,
+		entryLimit: number | undefined,
+		fromPeer: number,
+	): void {
 		if (this.#ctx.session.isSessionTransitioning) {
 			this.#send({ t: "error", message: "Session transition in progress; join again when it completes" }, fromPeer);
 			return;
@@ -1153,10 +1213,12 @@ export class CollabHost {
 		// copy. Chunk frames are assembled from these strings only as the
 		// transport drains.
 		const snapshot = this.#ctx.sessionManager.snapshotForReplication();
+		const filtered = snapshot.entries.filter(isWireSessionEntry);
+		const totalEntryCount = filtered.length;
+		const limit = normalizeEntryLimit(entryLimit);
+		const selected = limit === undefined ? filtered : filtered.slice(-limit);
 		const snapshotEntries = this.#serializeSnapshotEntries(
-			snapshot.entries
-				.filter(isWireSessionEntry)
-				.map(entry => linkToWireAncestors(entry, id => this.#ctx.sessionManager.getEntry(id))),
+			selected.map(entry => linkToWireAncestors(entry, id => this.#ctx.sessionManager.getEntry(id))),
 		);
 		const state = this.#buildState();
 		const welcome = encodeFrame({
@@ -1166,6 +1228,7 @@ export class CollabHost {
 			state,
 			agents: this.#snapshotAgents(),
 			entryCount: snapshotEntries.json.length,
+			totalEntryCount,
 			readOnly: canWrite ? undefined : true,
 			features: [...COLLAB_HOST_FEATURES],
 		});
@@ -1274,11 +1337,11 @@ export class CollabHost {
 	/** The welcome, its snapshot chunks, then the replayed asks, as one lazily drained batch. */
 	*#welcomeBatch(
 		welcome: EncodedFrame,
-		entries: { json: string[]; bytes: number[] },
+		entries: SerializedEntries,
 		asks: readonly EncodedFrame[],
 	): Generator<EncodedFrame> {
 		yield welcome;
-		yield* this.#snapshotChunks(entries.json, entries.bytes);
+		yield* this.#snapshotChunks(entries);
 		yield* asks;
 	}
 
@@ -1289,24 +1352,46 @@ export class CollabHost {
 	 * still emits one `final` chunk so the guest never blocks on a missing
 	 * terminator. Each batch's strings are released once its frame is built.
 	 */
-	*#snapshotChunks(entries: string[], bytes: number[]): Generator<EncodedFrame> {
-		if (entries.length === 0) {
-			yield encodeSnapshotChunk([], true);
+	*#snapshotChunks(entries: SerializedEntries): Generator<EncodedFrame> {
+		for (const batch of chunkEncodedEntries(entries, SNAPSHOT_CHUNK_BYTES)) {
+			yield encodeSnapshotChunk(batch.json, batch.final);
+		}
+	}
+
+	/**
+	 * Reply to a history request with up to `limit` entries immediately preceding
+	 * `before` in the current filtered wire snapshot, serialized and chunked only
+	 * for the selected page. A missing cursor (rewrite/navigation changed the
+	 * snapshot) answers with the existing resync error.
+	 */
+	#handleHistory(reqId: number, before: string, limit: number, fromPeer: number): void {
+		const socket = this.#socket;
+		if (!socket) return;
+		const snapshot = this.#ctx.sessionManager.snapshotForReplication();
+		const filtered = snapshot.entries.filter(isWireSessionEntry);
+		const cursorIndex = filtered.findIndex(entry => entry.id === before);
+		if (cursorIndex < 0) {
+			this.#sendResync(fromPeer);
 			return;
 		}
-		let i = 0;
-		while (i < entries.length) {
-			const start = i;
-			let batchBytes = 0;
-			while (i < entries.length) {
-				const entryBytes = bytes[i] ?? 0;
-				if (i > start && batchBytes + entryBytes > SNAPSHOT_CHUNK_BYTES) break;
-				batchBytes += entryBytes;
-				i++;
-			}
-			const batch = entries.slice(start, i);
-			entries.fill("", start, i);
-			yield encodeSnapshotChunk(batch, i >= entries.length);
+		const pageSize = normalizeHistoryLimit(limit);
+		const start = Math.max(0, cursorIndex - pageSize);
+		const page = filtered
+			.slice(start, cursorIndex)
+			.map(entry => linkToWireAncestors(entry, id => this.#ctx.sessionManager.getEntry(id)));
+		const serialized = this.#serializeSnapshotEntries(page);
+		const hasMore = start > 0;
+		let retainedBytes = 0;
+		for (const bytes of serialized.bytes) retainedBytes += bytes;
+		if (!socket.sendBatch(this.#historyChunkBatch(reqId, serialized, hasMore), fromPeer, retainedBytes)) {
+			logger.debug("collab: history batch was not admitted", { reqId, fromPeer });
+		}
+	}
+
+	/** Byte-bounded `history-chunk` frames for one requested page, drained lazily. */
+	*#historyChunkBatch(reqId: number, entries: SerializedEntries, hasMore: boolean): Generator<EncodedFrame> {
+		for (const batch of chunkEncodedEntries(entries, SNAPSHOT_CHUNK_BYTES)) {
+			yield encodeHistoryChunk(reqId, batch.json, batch.final, hasMore);
 		}
 	}
 

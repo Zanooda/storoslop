@@ -418,6 +418,13 @@ export type GuestFrame =
 			 * read-only and rejects their mutating frames.
 			 */
 			writeToken?: string;
+			/**
+			 * Optional maximum number of newest filtered wire entries to send in
+			 * the initial snapshot. Non-positive or non-finite values are ignored;
+			 * the host clamps large values. Old guests omit it and receive the full
+			 * snapshot.
+			 */
+			entryLimit?: number;
 	  }
 	/** `followUp`: wait for the running turn to finish instead of steering it (the TUI's Ctrl+Enter). */
 	| { t: "prompt"; text: string; images?: ImageContent[]; files?: GuestFileUpload[]; followUp?: true }
@@ -441,7 +448,12 @@ export type GuestFrame =
 			fromByte: number;
 			atRecordStart?: true;
 			file?: TranscriptFileIdentity;
-	  };
+	  }
+	/**
+	 * Request older entries immediately preceding `before` in the host's current
+	 * filtered wire snapshot. `before` is the id of the guest's oldest loaded entry.
+	 */
+	| { t: "history"; reqId: number; before: string; limit: number };
 
 /** EventBus channels mirrored to guests (task subagent traffic only). */
 export type BusChannel = "task:subagent:progress" | "task:subagent:lifecycle";
@@ -460,6 +472,11 @@ export type HostFrame =
 			 * with `final: true`).
 			 */
 			entryCount: number;
+			/**
+			 * Total number of filtered wire entries available before the initial
+			 * snapshot was sliced by the guest's `entryLimit`.
+			 */
+			totalEntryCount?: number;
 			/** True when this peer joined through a read-only (view) link. */
 			readOnly?: boolean;
 			/** Optional host capabilities; guests gate optional prompt fields on this list. */
@@ -472,6 +489,12 @@ export type HostFrame =
 	 * carries `final: true`; guests finalize the replica on that frame.
 	 */
 	| { t: "snapshot-chunk"; entries: SessionEntry[]; final: boolean }
+	/**
+	 * Older history page requested by `history`. Chunked like snapshot chunks;
+	 * `final` is true on the last chunk (even when empty), and `hasMore` says
+	 * whether older entries remain before this page.
+	 */
+	| { t: "history-chunk"; reqId: number; entries: SessionEntry[]; final: boolean; hasMore: boolean }
 	| { t: "entry"; entry: SessionEntry }
 	| { t: "event"; event: AgentEvent }
 	| { t: "state"; state: SessionState }
@@ -507,7 +530,7 @@ export type WireFrame = GuestFrame | HostFrame;
 export const COLLAB_PROTO = 3;
 
 /** Optional capabilities the host advertises in its `welcome` frame. */
-export const COLLAB_HOST_FEATURES: readonly string[] = ["files"];
+export const COLLAB_HOST_FEATURES: readonly string[] = ["files", "history"];
 
 /** Parameter key used for intent tracing (e.g. prompt explanation/reasoning) */
 export const INTENT_FIELD = "i";
