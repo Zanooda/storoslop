@@ -441,7 +441,9 @@ interface ModelPoolIndexes {
 
 const kPoolIndexes = Symbol("model-resolver.poolIndexes");
 type IndexedPool = readonly Model<Api>[] & { [kPoolIndexes]?: ModelPoolIndexes };
-let recentPoolIndexes: WeakRef<ModelPoolIndexes> | undefined;
+/** Most-recent-first pool indexes; several slots so alternating role pools (session, `widget`, `tiny`) all hit. */
+const recentPoolIndexes: WeakRef<ModelPoolIndexes>[] = [];
+const RECENT_POOL_SLOTS = 4;
 
 /**
  * Registry refresh/discovery replaces model rows, but availability and role filters allocate
@@ -450,15 +452,21 @@ let recentPoolIndexes: WeakRef<ModelPoolIndexes> | undefined;
  */
 function indexesForPool(rows: IndexedPool): ModelPoolIndexes {
 	if (rows[kPoolIndexes]) return rows[kPoolIndexes];
-	const recent = recentPoolIndexes?.deref();
-	let index: ModelPoolIndexes;
-	if (recent && recent.rows.length === rows.length && rows.every((row, i) => row === recent.rows[i])) {
-		index = recent;
-	} else {
+	let index: ModelPoolIndexes | undefined;
+	for (let slot = 0; slot < recentPoolIndexes.length; slot++) {
+		const recent = recentPoolIndexes[slot].deref();
+		if (recent && recent.rows.length === rows.length && rows.every((row, i) => row === recent.rows[i])) {
+			index = recent;
+			recentPoolIndexes.unshift(...recentPoolIndexes.splice(slot, 1));
+			break;
+		}
+	}
+	if (!index) {
 		// Remember the ordered references, not the caller's mutable array: a later
 		// filter must not match an old index if the original array was repurposed.
 		index = { rows: Object.isFrozen(rows) ? rows : rows.slice() };
-		recentPoolIndexes = new WeakRef(index);
+		recentPoolIndexes.unshift(new WeakRef(index));
+		recentPoolIndexes.length = Math.min(recentPoolIndexes.length, RECENT_POOL_SLOTS);
 	}
 	if (Object.isExtensible(rows)) rows[kPoolIndexes] = index;
 	return index;
@@ -666,7 +674,7 @@ export interface ModelMatchPreferences {
 
 export type ModelLookupRegistry = Pick<ModelRegistry, "getAvailable">;
 type CliModelRegistry = Pick<ModelRegistry, "getAll" | "getAvailable"> &
-	Partial<Pick<ModelRegistry, "hasProvider" | "getProviderModels">>;
+	Partial<Pick<ModelRegistry, "hasProvider" | "getProviderModels" | "isModelSelectable">>;
 
 /** `provider/id` → last position in the snapshot, used only to break a preference tie. */
 function getModelOrderIndex(availableModels: readonly Model<Api>[]): Map<string, number> {
@@ -941,6 +949,27 @@ function matchExactModel(
 	return undefined;
 }
 
+const kLowerKeys = Symbol("model-resolver.lowerKeys");
+interface LowerKeys {
+	id: string;
+	name: string | undefined;
+}
+type LowerKeyedModel = Model<Api> & { [kLowerKeys]?: LowerKeys };
+
+/**
+ * Lower-cased id/name of a model row for partial matching, memoized on the row (rows are replaced,
+ * never edited, when their metadata changes). Non-enumerable so a spread-derived row recomputes its own.
+ */
+function lowerModelKeys(model: LowerKeyedModel): LowerKeys {
+	const cached = model[kLowerKeys];
+	if (cached) return cached;
+	const keys = { id: model.id.toLowerCase(), name: model.name?.toLowerCase() };
+	if (Object.isExtensible(model)) {
+		Object.defineProperty(model, kLowerKeys, { value: keys, configurable: true });
+	}
+	return keys;
+}
+
 function matchPartialModel(
 	modelPattern: string,
 	availableModels: Model<Api>[],
@@ -981,9 +1010,8 @@ function matchPartialModel(
 		let haveAlias = false;
 		let newestDateId: string | undefined;
 		for (const model of availableModels) {
-			if (!model.id.toLowerCase().includes(lowerPattern) && !model.name?.toLowerCase().includes(lowerPattern)) {
-				continue;
-			}
+			const keys = lowerModelKeys(model);
+			if (!keys.id.includes(lowerPattern) && !keys.name?.includes(lowerPattern)) continue;
 			if (isAlias(model.id)) {
 				if (!haveAlias) candidates.length = 0;
 				haveAlias = true;
@@ -1999,7 +2027,7 @@ export function resolveSessionModelSelector(
 	selector: string,
 ): { model: Model<Api>; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
 	const resolved = resolveRoutedModelSelector(modelRegistry, selector);
-	if (!resolved) return undefined;
+	if (!resolved || !modelRegistry.isModelSelectable(resolved.model)) return undefined;
 	// A runner kind such as web/exa (`search`, api `web-search`) has no chat transport:
 	// mapOptionsForApi throws on its api at the session's next turn.
 	const kind = modelKind(resolved.model);
@@ -2488,7 +2516,7 @@ export function resolveCliModel(options: CliModelOptions): ResolveCliModelResult
 
 	const scoped = { ...options, cliModel };
 	const scope: CliModelScope = {
-		all: modelRegistry.getAll(),
+		all: modelRegistry.getAll().filter(model => modelRegistry.isModelSelectable?.(model) ?? true),
 		available: available ?? modelRegistry.getAvailable(),
 	};
 	if (disabled.size === 0) return resolveCliModelInScope(scoped, scope);
@@ -2653,7 +2681,9 @@ export function tryResolveExplicitProviderCliModel(
 	if (cliProvider) {
 		const rawProvider = cliProvider.trim();
 		if (!rawProvider) return undefined;
-		const providerModels = getProviderModels.call(modelRegistry, rawProvider).filter(m => modelKind(m) === "chat");
+		const providerModels = getProviderModels
+			.call(modelRegistry, rawProvider)
+			.filter(m => modelKind(m) === "chat" && (modelRegistry.isModelSelectable?.(m) ?? true));
 		if (providerModels.length === 0) return undefined;
 		const canonicalProvider = providerModels[0].provider;
 		if (disabled.has(canonicalProvider)) {
@@ -2688,7 +2718,9 @@ export function tryResolveExplicitProviderCliModel(
 	const maybeModelId = trimmedModel.substring(slashIndex + 1).trim();
 	if (!maybeProvider || !maybeModelId) return undefined;
 
-	const providerModels = getProviderModels.call(modelRegistry, maybeProvider).filter(m => modelKind(m) === "chat");
+	const providerModels = getProviderModels
+		.call(modelRegistry, maybeProvider)
+		.filter(m => modelKind(m) === "chat" && (modelRegistry.isModelSelectable?.(m) ?? true));
 	if (providerModels.length === 0) return undefined;
 
 	const exact = resolveProviderModelReference(maybeProvider, maybeModelId, providerModels);

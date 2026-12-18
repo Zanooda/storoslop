@@ -32,7 +32,7 @@ import { type AgentRef, AgentRegistry } from "../registry/agent-registry";
 import type { AgentSessionEvent } from "../session/agent-session";
 import { toWireEvent } from "../session/loop-end-wire";
 import { stripImagesFromMessage, USER_INTERRUPT_LABEL } from "../session/messages";
-import type { SessionEntry as StoredSessionEntry } from "../session/session-entries";
+import { COMMITTED_HEAD_CUSTOM_TYPE, type SessionEntry as StoredSessionEntry } from "../session/session-entries";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "../task/types";
 import { generateRoomKey, generateWriteToken, importRoomKey } from "./crypto";
 import { collabDisplayName } from "./display-name";
@@ -380,6 +380,82 @@ export interface CollabHostOptions {
 	publishRegistry?: boolean;
 	/** Suppress all user-visible status and session notices (remote backend transport); defaults to false. */
 	quiet?: boolean;
+}
+
+/**
+ * Clear committed-head data without moving the byte cursors incremental readers use. Surrounding context lets a
+ * read that starts inside a record sanitize the whole record; an incomplete trailing record is blanked, not served raw.
+ */
+async function sanitizeTranscriptSlice(
+	handle: fs.FileHandle,
+	fromByte: number,
+	slice: Buffer,
+	size: number,
+	atRecordStart: boolean,
+): Promise<{ slice: Buffer; newSize: number }> {
+	const originalEnd = fromByte + slice.length;
+	const contextStart = atRecordStart ? fromByte : Math.max(0, fromByte - TRANSCRIPT_READ_CAP);
+	const contextEnd = slice.at(-1) === 0x0a ? originalEnd : Math.min(size, originalEnd + TRANSCRIPT_READ_CAP);
+	const context = Buffer.allocUnsafe(contextEnd - contextStart);
+	let contextLength = 0;
+	while (contextLength < context.length) {
+		const { bytesRead } = await handle.read(
+			context,
+			contextLength,
+			context.length - contextLength,
+			contextStart + contextLength,
+		);
+		if (bytesRead === 0) break;
+		contextLength += bytesRead;
+	}
+	const read = context.subarray(0, contextLength);
+	const relativeFrom = fromByte - contextStart;
+	const relativeEnd = originalEnd - contextStart;
+	let start = 0;
+	if (!atRecordStart && fromByte > 0) {
+		const previousNewline = read.lastIndexOf(0x0a, relativeFrom - 1);
+		if (previousNewline < 0 && contextStart > 0) throw new Error(TRANSCRIPT_ENTRY_TOO_LARGE_ERROR);
+		start = previousNewline + 1;
+	}
+	let end = relativeEnd;
+	if (slice.at(-1) !== 0x0a) {
+		const nextNewline = read.indexOf(0x0a, relativeEnd);
+		if (nextNewline >= 0) end = nextNewline + 1;
+		else if (contextStart + read.length < size) throw new Error(TRANSCRIPT_ENTRY_TOO_LARGE_ERROR);
+		else end = read.length;
+	}
+	end = Math.min(end, read.length);
+	const work = read.subarray(start, end);
+	const workStart = contextStart + start;
+	const workFrom = fromByte - workStart;
+	const sendEnd = Math.min(relativeEnd - start, work.length);
+	for (let lineStart = 0; lineStart < work.length;) {
+		const newline = work.indexOf(0x0a, lineStart);
+		const complete = newline >= 0;
+		const contentEnd = complete ? newline : work.length;
+		const lineEnd = complete ? newline + 1 : work.length;
+		if (lineEnd - lineStart > TRANSCRIPT_READ_CAP) throw new Error(TRANSCRIPT_ENTRY_TOO_LARGE_ERROR);
+		let record: unknown;
+		try {
+			record = JSON.parse(work.subarray(lineStart, contentEnd).toString("utf-8"));
+		} catch {
+			if (!complete) work.fill(0x20, lineStart, contentEnd);
+			lineStart = lineEnd;
+			continue;
+		}
+		if (isRecord(record) && record.type === "custom" && record.customType === COMMITTED_HEAD_CUSTOM_TYPE) {
+			const cleaned = Buffer.from(JSON.stringify({ ...record, data: undefined }));
+			const original = work.subarray(lineStart, contentEnd);
+			if (cleaned.length > original.length) throw new Error("committed-head transcript entry cannot be sanitized");
+			cleaned.copy(work, lineStart);
+			work.fill(0x20, lineStart + cleaned.length, contentEnd);
+		}
+		lineStart = lineEnd;
+	}
+	return {
+		slice: Buffer.from(work.subarray(workFrom, sendEnd)),
+		newSize: workStart + sendEnd,
+	};
 }
 
 /**
@@ -1940,7 +2016,8 @@ export class CollabHost {
 					}
 					slice = slice.subarray(0, lastNewline + 1);
 				}
-				reply(slice.toString("utf-8"), reachedEof ? size : fromByte + slice.byteLength, undefined, identity);
+				const sanitized = await sanitizeTranscriptSlice(handle, fromByte, slice, size, atRecordStart);
+				reply(sanitized.slice.toString("utf-8"), sanitized.newSize, undefined, identity);
 			} finally {
 				await handle.close();
 			}

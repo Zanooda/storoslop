@@ -23,6 +23,7 @@
  * cheap pass-throughs.
  */
 
+import { resolveCatalogAxis } from "@oh-my-pi/pi-catalog/compat/resolve";
 import {
 	type Api,
 	type AssistantMessage,
@@ -1174,13 +1175,19 @@ export async function finishChatSpan(
 	applyChatResponseAttributes(span, message, options.modelId);
 	applyUsageAttributes(span, message.usage);
 	applyGatewayAttributes(span, options.responseHeaders, options.baseUrl);
-	const cost = applyCostEstimate(telemetry, span, message, options.serviceTier, options.stepNumber, options.modelId);
+	// Served-only billing must not cost a downgrade or missing echo as the requested maximum.
+	const usageTier =
+		resolveCatalogAxis({ provider: message.provider, api: message.api, id: message.model }, "serviceTierBilling") ===
+		"served-only"
+			? message.serviceTier
+			: options.serviceTier;
+	const cost = applyCostEstimate(telemetry, span, message, usageTier, options.stepNumber, options.modelId);
 	if (telemetry) {
 		await emitChatUsage(telemetry, span, {
 			operation: GenAIOperation.Chat,
 			model: message.model,
 			provider: message.provider,
-			serviceTier: options.serviceTier,
+			serviceTier: usageTier,
 			stepNumber: options.stepNumber,
 			usage: message.usage,
 			applied: cost,

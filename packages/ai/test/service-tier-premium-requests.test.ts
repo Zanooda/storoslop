@@ -3,6 +3,7 @@ import type { Api } from "@oh-my-pi/pi-ai/types";
 import {
 	coerceServiceTierByFamily,
 	getPremiumServiceTierRequests,
+	parseServiceTier,
 	realizesPriorityServiceTier,
 	resolveModelServiceTier,
 	serviceTierFamily,
@@ -92,6 +93,38 @@ it("chooses the configured tier by family and never invents one", () => {
 	expect(resolveModelServiceTier({ google: "priority" }, openai)).toBeUndefined();
 });
 
+it("resolves only the exact speed offered by the pass, even with inherited family preferences", () => {
+	const sol = m("stencil", "openai-responses", "openai/gpt-6.2-sol");
+	const opus = m("stencil", "anthropic-messages", "anthropic/claude-opus-5-5");
+	for (const serviceTiers of [undefined, [], ["priority"], ["ultrafast"], ["priority", "ultrafast"]]) {
+		const model = { ...sol, serviceTiers };
+		for (const tier of ["priority", "ultrafast"] as const) {
+			expect(resolveModelServiceTier({ openai: tier }, model)).toBe(serviceTiers?.includes(tier) ? tier : undefined);
+		}
+		expect(resolveModelServiceTier({ openai: "flex" }, model)).toBeUndefined();
+		expect(resolveModelServiceTier({}, model)).toBeUndefined();
+	}
+	expect(realizesPriorityServiceTier("priority", opus)).toBe(false);
+	expect(realizesPriorityServiceTier("priority", { ...opus, serviceTiers: ["priority"] })).toBe(true);
+	expect(parseServiceTier("fast")).toBe("priority");
+});
+
+it("resolves pass policy for historical rows without leaking it to storoslop", () => {
+	const historical = {
+		provider: "stencil",
+		api: "openai-responses" as const,
+		identity: classifyModel("stencil", "openai/gpt-6.2-sol"),
+		serviceTiers: ["priority"],
+	};
+	expect(shouldSendServiceTier("priority", historical)).toBe(true);
+	expect(getPremiumServiceTierRequests("priority", historical)).toBe(0);
+	expect(getPremiumServiceTierRequests("priority", historical, { served: true })).toBe(1);
+
+	const fork = { ...m("storoslop", "openai-completions", "deepseek-v4.1-flash"), serviceTiers: ["priority"] };
+	expect(shouldSendServiceTier("priority", fork)).toBe(false);
+	expect(getPremiumServiceTierRequests("priority", fork, { served: true })).toBe(0);
+});
+
 it("degrades an Ultrafast selection to Fast only where the model realizes Fast", () => {
 	const ultrafast = { openai: "ultrafast" } as const;
 	// First-party OpenAI takes it, and a model whose discovery lists it sends it.
@@ -147,6 +180,14 @@ it.each([
 });
 
 it.each([
+	[
+		"priority",
+		{ ...m("stencil", "anthropic-messages", "anthropic/claude-opus-5-5"), serviceTiers: ["priority"] },
+		0,
+		1,
+	],
+	["ultrafast", { ...m("stencil", "openai-responses", "openai/gpt-6.2-sol"), serviceTiers: ["ultrafast"] }, 0, 1],
+	["default", m("stencil", "openai-responses", "openai/gpt-6.2-sol"), 0, 0],
 	["ultrafast", openai, 1, 1],
 	["ultrafast", codex, 0, 1],
 	["ultrafast", offered, 1, 1],

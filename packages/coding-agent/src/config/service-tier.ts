@@ -7,6 +7,7 @@ import {
 	SERVICE_TIER_FAMILIES,
 	serviceTierFamily,
 	shouldSendServiceTier,
+	usesAdvertisedOnlyServiceTiers,
 } from "@oh-my-pi/pi-ai/types";
 import type { SubmenuOption } from "./settings-defs";
 
@@ -262,8 +263,13 @@ export function realizesServiceTierSetting(setting: ServiceTierInheritSettingVal
 	if (!tier) return true;
 	if (!isServiceTierForFamily(family, tier)) return false;
 	if (tier === "priority") return realizesPriorityServiceTier(tier, model);
-	if (tier === "ultrafast")
-		return shouldSendServiceTier(tier, model) || realizesPriorityServiceTier("priority", model);
+	if (
+		tier === "ultrafast" &&
+		!usesAdvertisedOnlyServiceTiers(model) &&
+		realizesPriorityServiceTier("priority", model)
+	) {
+		return true;
+	}
 	return shouldSendServiceTier(tier, model);
 }
 

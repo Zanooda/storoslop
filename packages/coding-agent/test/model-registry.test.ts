@@ -25,7 +25,12 @@ import {
 	ModelRegistry,
 	resetChatProviderRestrictionForTest,
 } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { resolveRoleChain, resolveSessionModelSelector } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import {
+	pickDefaultAvailableModel,
+	resolveRoleChain,
+	resolveSessionModelSelector,
+	tryResolveStartupModelRole,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { resetSettingsForTest, Settings, settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
@@ -38,9 +43,6 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const SONNET = "anthropic/claude-sonnet-4.6";
 const OPUS = "anthropic/claude-opus-4.6";
 const PROFILE_ARN = "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/company-opus-48";
-
-beforeAll(enforceChatProviderRestrictionForTest);
-afterAll(resetChatProviderRestrictionForTest);
 
 type Providers = Record<string, unknown>;
 type RegistryOptions = { fetch?: FetchImpl; settings?: Settings; cacheDbPath?: string };
@@ -134,7 +136,14 @@ describe("ModelRegistry", () => {
 
 	beforeEach(async () => {
 		resetSettingsForTest();
-		restoreEnv = clearEnv(["OLLAMA_BASE_URL", "OLLAMA_HOST", "OLLAMA_CONTEXT_LENGTH"]);
+		restoreEnv = clearEnv([
+			"OLLAMA_BASE_URL",
+			"OLLAMA_HOST",
+			"OLLAMA_CONTEXT_LENGTH",
+			"AWS_ACCESS_KEY_ID",
+			"AWS_SECRET_ACCESS_KEY",
+			"AWS_BEARER_TOKEN_BEDROCK",
+		]);
 		tempDir = path.join(os.tmpdir(), `pi-test-model-registry-${Snowflake.next()}`);
 		fs.mkdirSync(tempDir, { recursive: true });
 		modelsJsonPath = path.join(tempDir, "models.json");
@@ -289,6 +298,100 @@ describe("ModelRegistry", () => {
 			for (const kind of ["tiny", "tts", "stt", "search", "judge", "all"] as const) {
 				expect(registry.getAvailable(kind).some(isRunner)).toBe(false);
 			}
+		});
+	});
+
+	describe("restricted chat provider policy", () => {
+		beforeAll(enforceChatProviderRestrictionForTest);
+		afterAll(resetChatProviderRestrictionForTest);
+		let restoreUnrestrictedEnv: (() => void) | undefined;
+		beforeEach(() => {
+			restoreUnrestrictedEnv = clearEnv(["PI_TEST_UNRESTRICTED_CHAT"]);
+		});
+		afterEach(() => restoreUnrestrictedEnv?.());
+
+		const defaultId = "deepseek-v4.1-flash";
+		const defaultRoute = `storoslop/${defaultId}`;
+		const stencil = { provider: "stencil", id: "google/gemini-4-neon" };
+		const bedrock = { provider: "amazon-bedrock", id: "us.anthropic.claude-opus-5-5" };
+		const route = (model: Model) => `${model.provider}/${model.id}`;
+
+		function createWithCatalogCredentials(testSettings: Settings): ModelRegistry {
+			authStorage.keys.setRuntime("stencil", "stencil-test-key");
+			Bun.env.AWS_ACCESS_KEY_ID = "test-ambient-access";
+			Bun.env.AWS_SECRET_ACCESS_KEY = "test-ambient-secret";
+			return create(
+				{ storoslop: customProvider("openai-completions", PROXY, defaultId) },
+				{ settings: testSettings, fetch: routes({}).fetch },
+			);
+		}
+
+		function roleRoutes(role: string, testSettings: Settings, registry: ModelRegistry): string[] {
+			return resolveRoleChain(role, testSettings, roleCandidatePool(role, testSettings, registry)).map(({ model }) =>
+				route(model),
+			);
+		}
+
+		test("authenticated Stencil and ambient Bedrock stay out of chat and configured default roles", () => {
+			const testSettings = Settings.isolated({ modelRoles: { default: defaultRoute } });
+			const registry = createWithCatalogCredentials(testSettings);
+			const stencilModel = registry.find(stencil.provider, stencil.id);
+			const bedrockModel = registry.find(bedrock.provider, bedrock.id);
+			if (!stencilModel || !bedrockModel) throw new Error("expected Stencil and Bedrock catalog fixtures");
+			expect(registry.hasConfiguredAuth(stencilModel)).toBe(true);
+			expect(registry.hasConfiguredAuth(bedrockModel)).toBe(true);
+
+			const availableRoutes = registry.getAvailable("chat").map(route);
+			expect(availableRoutes).toContain(defaultRoute);
+			expect(
+				availableRoutes.filter(
+					route => route.startsWith(`${stencil.provider}/`) || route.startsWith(`${bedrock.provider}/`),
+				),
+			).toEqual([]);
+			for (const role of ["default", "smol", "slow"]) {
+				expect(roleRoutes(role, testSettings, registry)).toEqual([defaultRoute]);
+			}
+			expect(
+				pickDefaultAvailableModel(registry.getAvailable("chat"), provider => registry.hasConcreteAuth(provider)),
+			).toMatchObject({ provider: "storoslop", id: defaultId });
+		});
+
+		test("cached excluded chat cannot start, resume, or obtain credentials but remains inspectable", async () => {
+			const cached = row("openai", "cached-excluded", "openai-responses", "https://openai.example.test/v1");
+			writeModelCache("openai", Date.now(), [cached], true, "", cacheDb);
+			authStorage.keys.setRuntime("openai", "openai-test-key");
+			const registry = create(
+				{ storoslop: customProvider("openai-completions", PROXY, defaultId) },
+				{ settings: Settings.isolated(), cacheDbPath: cacheDb, fetch: routes({}).fetch },
+			);
+			const model = registry.find("openai", cached.id);
+			if (!model) throw new Error("expected the cached OpenAI row to remain inspectable");
+
+			expect(registry.find("openai", cached.id)).toBe(model);
+			expect(registry.findSelectable("openai", cached.id)).toBeUndefined();
+			expect(registry.getAvailableForProviders(new Set(["openai"]))).toEqual([]);
+			expect(
+				await tryResolveStartupModelRole({ provider: "openai", pattern: `openai/${cached.id}` }, registry),
+			).toBeUndefined();
+			expect(resolveSessionModelSelector(registry, `openai/${cached.id}`)).toBeUndefined();
+			expect(await registry.getApiKey(model)).toBeUndefined();
+			expect(registry.findSelectable("storoslop", defaultId)?.id).toBe(defaultId);
+		});
+
+		test("disabled storoslop does not open chat to authenticated catalog providers", () => {
+			const testSettings = Settings.isolated({
+				modelRoles: { default: defaultRoute },
+				disabledProviders: ["storoslop"],
+			});
+			const registry = createWithCatalogCredentials(testSettings);
+
+			expect(registry.getAvailable("chat").map(route)).toEqual([]);
+			for (const role of ["default", "smol", "slow"]) {
+				expect(roleRoutes(role, testSettings, registry)).toEqual([]);
+			}
+			expect(
+				pickDefaultAvailableModel(registry.getAvailable("chat"), provider => registry.hasConcreteAuth(provider)),
+			).toBeUndefined();
 		});
 	});
 
@@ -1309,6 +1412,37 @@ describe("ModelRegistry", () => {
 			expect(builtin?.omitMaxOutputTokens).toBe(true);
 			expect(builtin?.maxTokens).toBeGreaterThan(0);
 			expect(registry.find("ollama", glm.id)).toMatchObject({ omitMaxOutputTokens: true, maxTokens: 202752 });
+		});
+
+		test("an authored maxTokens, not the 64k OpenAI-compatible clamp, caps the request", async () => {
+			const groqId = "llama-3.1-8b-instant";
+			const registry = create({
+				radiance: customProvider("openai-completions", PROXY, { id: "qwen-next", maxTokens: 131_072 }),
+				groq: { modelOverrides: { [groqId]: { maxTokens: 100_000 } } },
+			});
+			const catalogRow = getBundledModels("groq").find(model => model.id === groqId);
+			const sentMaxTokens = async (model: Model | undefined) => {
+				if (!model) throw new Error("expected model");
+				let body: Record<string, unknown> = {};
+				const fetch: FetchImpl = async (_input, init) => {
+					body = JSON.parse(String(init?.body));
+					const chunk = { id: "c", object: "chat.completion.chunk", created: 0, model: "m" };
+					const events = [
+						{ ...chunk, choices: [{ index: 0, delta: { content: "OK" } }] },
+						{ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+					];
+					const payload = `${events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`;
+					return new Response(payload, { headers: { "Content-Type": "text/event-stream" } });
+				};
+				const context = { messages: [{ role: "user" as const, content: "Reply OK.", timestamp: 0 }] };
+				await streamSimple(model, context, { apiKey: "k", fetch }).result();
+				return body.max_completion_tokens ?? body.max_tokens;
+			};
+			expect(await sentMaxTokens(registry.find("radiance", "qwen-next"))).toBe(131_072);
+			expect(await sentMaxTokens(registry.find("groq", groqId))).toBe(100_000);
+			// The catalog's own 131072 stays clamped: only config-authored limits are trusted.
+			expect(catalogRow?.maxTokens).toBe(131_072);
+			expect(await sentMaxTokens(catalogRow)).toBe(64_000);
 		});
 
 		test("custom models borrow reasoning-effort pins only from a same-provider reference", () => {

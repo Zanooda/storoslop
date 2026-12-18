@@ -46,6 +46,32 @@ describe("model merge reuse", () => {
 		expect(discovered.baseUrl).toBe(OPENAI_URL);
 	});
 
+	test("uses deployment-origin routing from KDL without leaking it to storoslop", () => {
+		const override = "https://pass.example.test/v1/";
+		for (const [api, suffix] of [
+			["openai-completions", "/v1"],
+			["openai-responses", "/v1"],
+			["anthropic-messages", ""],
+		] as const) {
+			const discovered = testModel({
+				id: `vendor/${api}`,
+				provider: "stencil",
+				api,
+				baseUrl: "https://old.example.test",
+			});
+			expect(mergeDiscoveredModel(discovered, undefined, { baseUrl: override }).baseUrl).toBe(
+				`https://pass.example.test${suffix}`,
+			);
+		}
+
+		const fork = testModel({
+			id: "deepseek-v4.1-flash",
+			provider: "storoslop",
+			baseUrl: "http://slop.storo.cloud:4000/v1",
+		});
+		expect(mergeDiscoveredModel(fork, undefined, { baseUrl: override }).baseUrl).toBe(override);
+	});
+
 	test("normalizes stale resolved compatibility before deciding a discovery merge is unchanged", () => {
 		const current = fixtureModel();
 		const expected = current.compat.supportsDeveloperRole;

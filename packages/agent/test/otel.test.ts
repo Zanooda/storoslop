@@ -4,6 +4,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
+import { setRuntimeProviderRule } from "@oh-my-pi/pi-catalog/compat/cascade";
 import { agentLoop } from "@oh-my-pi/pi-agent-core/agent-loop";
 import {
 	type ChatUsageEvent,
@@ -376,6 +377,47 @@ describe("agent-loop OTEL instrumentation", () => {
 		});
 		// Providers that surface no headers leave the event's headers unset.
 		expect(events[0]?.headers).toBeUndefined();
+	});
+
+	it("labels cost and usage by served tier only for served-only catalog billing", async () => {
+		const servedOnlyProvider = "telemetry-served-only";
+		setRuntimeProviderRule(servedOnlyProvider, { "service-tier-billing": "served-only" });
+		try {
+			const { events, onChatUsage } = collectUsage();
+			const priced: CostEstimatorContext["serviceTier"][] = [];
+			const cases = [
+				{ provider: "stencil", id: "openai/gpt-6.2-sol", served: "priority", expected: "priority" },
+				{ provider: "stencil", id: "openai/gpt-6.2-sol", served: undefined, expected: undefined },
+				{ provider: servedOnlyProvider, id: "mock-model", served: "default", expected: "default" },
+				{ provider: "openai", id: "gpt-mock", served: "default", expected: "ultrafast" },
+			] as const;
+			for (const test of cases) {
+				await run(
+					[{ content: ["ok"] }],
+					{
+						serviceTier: "ultrafast",
+						telemetry: {
+							onChatUsage,
+							costEstimator: input => {
+								priced.push(input.serviceTier);
+								return { usd: 0 };
+							},
+						},
+					},
+					{
+						model: { id: test.id, provider: test.provider },
+						stream: relay(event => {
+							if (event.type === "done") event.message.serviceTier = test.served;
+							return event;
+						}),
+					},
+				);
+			}
+			expect(priced).toEqual(cases.map(test => test.expected));
+			expect(events.map(event => event.serviceTier)).toEqual(priced);
+		} finally {
+			setRuntimeProviderRule(servedOnlyProvider, undefined);
+		}
 	});
 
 	it("gives costEstimator the request's computed cost and the requested model's registry ids", async () => {

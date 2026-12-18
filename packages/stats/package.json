@@ -90,6 +90,6 @@
 		"@types/react-dom": "catalog:"
 	},
 	"engines": {
-		"bun": ">=1.4.4"
+		"bun": ">=1.4.5"
 	}
 }

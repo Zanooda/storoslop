@@ -749,6 +749,7 @@ describe("resolveSessionModelSelector", () => {
 		resolveSessionModelSelector(
 			{
 				find: (provider: string, id: string) => resolveProviderModelReference(provider, id, models),
+				isModelSelectable: () => true,
 				hasConfiguredAuth: () => authenticated,
 			} as unknown as ModelRegistry,
 			selector,

@@ -62,6 +62,7 @@ import {
 	type StopReason,
 	type StreamOptions,
 	shouldSendServiceTier,
+	usesSpeedHeaderServiceTier,
 	type TextContent,
 	type AssistantMessagePhase,
 	type TextSignatureV1,
@@ -125,6 +126,7 @@ import {
 } from "./github-copilot-headers";
 import { servedModelFromOpenRouterReasoning } from "./anthropic-signature";
 import { getNativeFinishReasonError } from "./native-finish-reason";
+import { customToolInput } from "./grammar";
 import { isOpenAIRequestValidationError } from "./openai-request-error";
 import type { ChatCompletionCreateParamsStreaming } from "./openai-chat-wire";
 import { type InputItem, sanitizeCodexCallId } from "./openai-codex/request-transformer";
@@ -157,6 +159,7 @@ import {
 	resolveOpenCodeGoCacheAffinity,
 	setHeaderIfAbsent,
 } from "./inference-headers";
+import { applyStencilSpeedHeader, recordStencilServedTier } from "./stencil-speed";
 import { isMalformedToolCallName, isValidToolCallId, transformMessages } from "./transform-messages";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import {
@@ -195,6 +198,7 @@ export interface OpenAIStrictToolsState {
  */
 export interface OpenAIRequestSetupModel extends OpenAIModelIdentity, CatalogPolicyInputs {
 	headers?: Record<string, string>;
+	serviceTiers?: Model["serviceTiers"];
 	premiumMultiplier?: number;
 	compat?: Pick<ResolvedOpenAISharedCompat, "promptCacheSessionHeader" | "sessionHeader">;
 }
@@ -210,6 +214,7 @@ export interface OpenAICacheOptions {
 
 export interface OpenAIRequestSetupOptions {
 	apiKey?: string;
+	serviceTier?: ServiceTier;
 	extraHeaders?: Record<string, string>;
 	initiatorOverride?: MessageAttribution;
 	messages: Message[];
@@ -408,6 +413,7 @@ export function resolveOpenAIRequestSetup(
 		setHeaderIfAbsent(headers, model.compat.promptCacheSessionHeader, options.promptCacheSessionId);
 	}
 	applySessionHeader(headers, model.compat, options.sessionId);
+	if (usesSpeedHeaderServiceTier(model)) applyStencilSpeedHeader(headers, model, options.serviceTier);
 
 	if (options.defaultBaseUrl !== undefined) {
 		baseUrl = baseUrl ?? ($env.OPENAI_BASE_URL?.trim() || options.defaultBaseUrl);
@@ -432,9 +438,9 @@ export function resolveOpenAIRequestSetup(
 export function applyOpenAIServiceTier(
 	params: { service_tier?: ServiceTier | null | undefined },
 	serviceTier: ServiceTier | null | undefined,
-	model: Pick<Model, "provider" | "api" | "identity">,
+	model: CatalogPolicyInputs & Pick<Model, "identity">,
 ): void {
-	if (!shouldSendServiceTier(serviceTier, model)) return;
+	if (usesSpeedHeaderServiceTier(model) || !shouldSendServiceTier(serviceTier, model)) return;
 	params.service_tier = serviceTier;
 }
 
@@ -480,17 +486,22 @@ export function scaleUsageCost(usage: Usage, multiplier: number): void {
  * multipliers. The served tier comes from the response echo, falling back to the
  * resolved request tier. Scoped to `provider: "openai"` (the only standard
  * Responses biller) so an echoed `service_tier` from an Azure/OpenRouter/Copilot
- * proxy can never skew those costs.
+ * proxy can never skew those costs. Stencil records the confirmed speed for
+ * usage statistics but never applies OpenAI pricing or infers a missing echo.
  *
  * Returns the tier the turn ran on for the caller to record on the message, and
  * counts the premium request the tier bills.
  */
 export function applyOpenAIResponsesServiceTierCost(
-	model: Pick<Model, "provider" | "serviceTierCost" | "api" | "identity">,
+	model: CatalogPolicyInputs & Pick<Model, "serviceTierCost" | "identity">,
 	usage: AssistantMessage["usage"],
 	responseServiceTier: unknown,
 	requestServiceTier: ServiceTier | null | undefined,
+	priorResponseServiceTier?: ServiceTier,
 ): ServiceTier | undefined {
+	if (usesSpeedHeaderServiceTier(model)) {
+		return recordStencilServedTier(model, usage, responseServiceTier, priorResponseServiceTier);
+	}
 	if (model.provider !== "openai") return undefined;
 	// The response echo is authoritative when present (OpenAI may downgrade a
 	// requested priority/flex turn to default under load); only fall back to the
@@ -747,12 +758,17 @@ export function isStrictToolsDisabledForScope(
 	);
 }
 
+/** Latch strict tools off for `scope`; returns true when this call flipped the session latch. */
 export function disableStrictToolsForScope(
 	state: OpenAIStrictToolsState | undefined,
 	scope: OpenAIStrictToolsScope | undefined,
-): void {
-	if (!scope) return;
-	state?.strictTools.disabledModelScopes.add(`${scope.provider}:${scope.baseUrl ?? ""}:${scope.modelId}`);
+): boolean {
+	if (!scope || !state) return false;
+	const scopes = state.strictTools.disabledModelScopes;
+	const key = `${scope.provider}:${scope.baseUrl ?? ""}:${scope.modelId}`;
+	if (scopes.has(key)) return false;
+	scopes.add(key);
+	return true;
 }
 
 /**
@@ -2358,6 +2374,8 @@ export interface BuildResponsesInputOptions<TApi extends Api> {
 	 * {@link OpenAIResponsesHistoryPayload.encryptedReasoningFloor} lose theirs.
 	 */
 	dropEncryptedReasoning?: boolean;
+	/** Builds the `additional_tools` item a developer message carrying `additionalTools` stands for. */
+	additionalToolsItem?: (tools: Tool[]) => ResponseInput[number];
 }
 
 /** A reasoning item carrying an opaque server-issued `encrypted_content` blob. */
@@ -2656,6 +2674,10 @@ export function buildResponsesInput<TApi extends Api>(options: BuildResponsesInp
 		const msg = transformedMessages[position];
 		if (msg.role !== "toolResult") flushPendingToolResultMedia();
 		const dropEncryptedReasoning = position < encryptedReasoningFloor;
+		if (msg.role === "developer" && msg.additionalTools) {
+			if (options.additionalToolsItem) messages.push(options.additionalToolsItem(msg.additionalTools));
+			continue;
+		}
 		if (msg.role === "user" || msg.role === "developer") {
 			const providerPayload = (msg as { providerPayload?: AssistantMessage["providerPayload"] }).providerPayload;
 			const historyItems = options.nativeHistory
@@ -3973,22 +3995,38 @@ export function finalizeToolCallArgumentsDone(block: ResponsesToolCallBlock, arg
 	clearStreamingPartialJson(block);
 }
 
+/** The input of a custom tool call as `block`'s tool in `tools` reads it ({@link customToolInput}); raw without a declared format. */
+function customToolBlockInput(
+	tools: readonly Tool[] | undefined,
+	block: ResponsesToolCallBlock,
+	input: string,
+): string {
+	const wireName = block.customWireName ?? block.name;
+	const format = tools?.find(tool => (tool.customWireName ?? tool.name) === wireName)?.customFormat;
+	return format ? customToolInput(format, input) : input;
+}
+
 export function accumulateCustomToolCallInputDelta(
 	block: ResponsesToolCallBlock,
 	delta: string,
 	stream: AssistantMessageEventStream,
 	output: AssistantMessage,
 	contentIndex: number,
+	tools: readonly Tool[] | undefined,
 ): void {
 	delta = optionalResponsesText(delta, "custom tool input delta") ?? "";
 	if (!delta) return;
 	block[kStreamingPartialJson] += delta;
-	block.arguments = { input: block[kStreamingPartialJson] };
+	block.arguments = { input: customToolBlockInput(tools, block, block[kStreamingPartialJson]) };
 	stream.push({ type: "toolcall_delta", contentIndex, delta, partial: output });
 }
 
-export function finalizeCustomToolCallInputDone(block: ResponsesToolCallBlock, input: string): void {
-	block.arguments = { input };
+export function finalizeCustomToolCallInputDone(
+	block: ResponsesToolCallBlock,
+	input: string,
+	tools: readonly Tool[] | undefined,
+): void {
+	block.arguments = { input: customToolBlockInput(tools, block, input) };
 }
 
 /**
@@ -4048,6 +4086,8 @@ export interface ProcessResponsesStreamOptions {
 	 * the map lacks passes through unchanged.
 	 */
 	toolNamesByWire?: ReadonlyMap<string, string>;
+	/** The request's tools: a custom tool call's input is read through its format ({@link customToolInput}). */
+	tools?: readonly Tool[];
 }
 
 export function computerCallMetadata(item: ResponseComputerToolCall): ComputerToolCallMetadata {
@@ -4369,6 +4409,15 @@ export async function processResponsesStream<TApi extends Api>(
 
 	for await (const event of openaiStream) {
 		const terminalEvent = getOpenAIResponsesTerminalEvent(event);
+		// Cloud can forward a tier on the preamble and omit it on the usage-bearing final event.
+		if (usesSpeedHeaderServiceTier(model) && !terminalEvent && "response" in event && isRecord(event.response)) {
+			output.serviceTier = recordStencilServedTier(
+				model,
+				output.usage,
+				event.response.service_tier,
+				output.serviceTier,
+			);
+		}
 		if (event.type === "response.created") {
 			output.responseId = event.response.id;
 		} else if (event.type === "response.output_item.added") {
@@ -4516,13 +4565,20 @@ export async function processResponsesStream<TApi extends Api>(
 		} else if (event.type === "response.custom_tool_call_input.delta") {
 			const entry = lookupOpenToolCallAlias(event, "custom_tool_call");
 			if (entry?.item.type === "custom_tool_call" && entry.block.type === "toolCall") {
-				accumulateCustomToolCallInputDelta(entry.block, event.delta, stream, output, contentIndexOf(entry.block));
+				accumulateCustomToolCallInputDelta(
+					entry.block,
+					event.delta,
+					stream,
+					output,
+					contentIndexOf(entry.block),
+					options?.tools,
+				);
 			}
 		} else if (event.type === "response.custom_tool_call_input.done") {
 			const entry = lookupOpenToolCallAlias(event, "custom_tool_call");
 			const input = optionalResponsesText(event.input, "custom tool input");
 			if (entry?.item.type === "custom_tool_call" && entry.block.type === "toolCall" && input !== undefined) {
-				finalizeCustomToolCallInputDone(entry.block, input);
+				finalizeCustomToolCallInputDone(entry.block, input, options?.tools);
 				entry.block[kStreamingArgumentsDone] = true;
 			}
 		} else if (event.type === "response.output_item.done") {
@@ -4669,17 +4725,19 @@ export async function processResponsesStream<TApi extends Api>(
 							: streamedInput !== undefined && streamedInput.length > 0
 								? streamedInput
 								: "";
+				const format = options?.tools?.find(tool => (tool.customWireName ?? tool.name) === item.name)?.customFormat;
+				const input = format ? customToolInput(format, rawInput) : rawInput;
 				const toolCall: ToolCall = {
 					type: "toolCall",
 					id: encodeResponsesToolCallId(item.call_id, item.id),
 					name: item.name,
-					arguments: { input: rawInput },
+					arguments: { input },
 					customWireName: item.name,
 					...(item.namespace ? { namespace: item.namespace } : {}),
 				};
 				if (block) {
 					// Persist the final input on the stored block, mirroring the function_call branch above.
-					block.arguments = { input: rawInput };
+					block.arguments = { input };
 					if (item.namespace) block.namespace = item.namespace;
 				}
 				endToolCall(
@@ -4719,11 +4777,13 @@ export async function processResponsesStream<TApi extends Api>(
 			recordResponsesInputTransformations(output, response?.input_transformations);
 			calculateCost(model, output.usage, output.timestamp);
 			applyProviderReportedCost(model, output.usage, response?.usage);
+			const echo = (response as { service_tier?: unknown } | undefined)?.service_tier;
 			output.serviceTier = applyOpenAIResponsesServiceTierCost(
 				model,
 				output.usage,
-				(response as { service_tier?: unknown } | undefined)?.service_tier,
+				echo,
 				options?.requestServiceTier,
+				output.serviceTier,
 			);
 			output.stopReason = mapOpenAIResponsesStopReason(response?.status);
 			const nativeError = getNativeFinishReasonError(

@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { PROVIDER_DESCRIPTORS, resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
+import {
+	isCredentialScopedModelCacheProvider,
+	isDeploymentCredentialModelCacheProvider,
+	PROVIDER_DESCRIPTORS,
+	resolveModelCacheProviderId,
+	resolvePiNativeModelCacheProviderId,
+} from "@oh-my-pi/pi-catalog/provider-models";
 import { openaiCodexModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/special";
 import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
 
@@ -20,6 +26,7 @@ test("lightweight cache resolver matches every descriptor default and scoped inp
 		"opencode-go": "https://opencode.example/go",
 		"opencode-zen": "https://opencode.example/zen/v1/",
 		vllm: "http://vllm.example:8000/v1",
+		stencil: "https://pass.example/team/v1",
 	};
 	for (const providerId in scoped) {
 		const config = { apiKey: "cache-test-key", baseUrl: scoped[providerId as keyof typeof scoped] };
@@ -31,6 +38,7 @@ test("lightweight cache resolver matches every descriptor default and scoped inp
 test.each([
 	["litellm", "https://proxy.example/team/v1", "https://proxy.example/team/v1/", "https://proxy.example/other/v1"],
 	["muse-code", "https://api.meta.ai/v1", "https://api.meta.ai/v1", "https://proxy.example/meta/v1"],
+	["stencil", "https://pass.example/team", "https://pass.example/team/v1/", "https://pass.example/other"],
 	["cursor", "https://api2.cursor.sh/", "https://api2.cursor.sh", "https://cursor-proxy.example"],
 ])(
 	"%s cache scope isolates credentials and endpoints without exposing the key",
@@ -43,6 +51,32 @@ test.each([
 		if (providerId === "cursor") expect(accountA).not.toContain("api2.cursor.sh");
 	},
 );
+
+test("deployment credential cache policy comes from KDL and covers gateway rosters", () => {
+	expect(isDeploymentCredentialModelCacheProvider("stencil")).toBe(true);
+	expect(isDeploymentCredentialModelCacheProvider("storoslop")).toBe(false);
+	expect(isCredentialScopedModelCacheProvider("stencil")).toBe(true);
+	expect(isCredentialScopedModelCacheProvider("storoslop")).toBe(false);
+
+	const gateway = resolvePiNativeModelCacheProviderId("stencil", {
+		baseUrl: "https://pass.example/team/v1/",
+		apiKey: "resolved-key",
+	});
+	expect(gateway).toStartWith("stencil:pi-native-v2:");
+	expect(gateway).toBe(
+		resolvePiNativeModelCacheProviderId("stencil", {
+			baseUrl: "https://pass.example/team/v1",
+			apiKey: "resolved-key",
+		}),
+	);
+	expect(gateway).not.toBe(
+		resolvePiNativeModelCacheProviderId("stencil", {
+			baseUrl: "https://pass.example/team/v1",
+			apiKey: "other-key",
+		}),
+	);
+	expect(gateway).not.toContain("resolved-key");
+});
 
 test("canonical-reference consumers invalidate pre-isolation cache rows", () => {
 	for (const providerId of ["gmi-cloud", "siliconflow", "siliconflow-cn"]) {

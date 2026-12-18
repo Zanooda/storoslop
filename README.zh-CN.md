@@ -41,7 +41,7 @@
 curl -fsSL https://raw.githubusercontent.com/Zanooda/storoslop/main/scripts/install.sh | sh
 ```
 
-安装脚本会从本 fork 的 GitHub Releases（`https://github.com/Zanooda/storoslop/releases`）下载适用于当前平台的预编译二进制，并在安装前校验其 SHA-256。可通过本 fork 的安装器以 `--ref v<version>` 固定某个发布版本（PowerShell：`-Ref v<version>`）。传入 `--source`（Windows 上为 `-Source`）可改为从源码构建，需要 bun ≥ 1.4.4 和 git。
+安装脚本会从本 fork 的 GitHub Releases（`https://github.com/Zanooda/storoslop/releases`）下载适用于当前平台的预编译二进制，并在安装前校验其 SHA-256。可通过本 fork 的安装器以 `--ref v<version>` 固定某个发布版本（PowerShell：`-Ref v<version>`）。传入 `--source`（Windows 上为 `-Source`）可改为从源码构建，需要 bun ≥ 1.4.5 和 git。
 
 > **Alpine / musl：** 预编译的 musl 二进制动态链接 `libstdc++`/`libgcc`，而原生 Alpine 并不自带。请先安装：`apk add libstdc++ libgcc`。
 
@@ -93,7 +93,7 @@ irm https://raw.githubusercontent.com/Zanooda/storoslop/main/scripts/install.ps1
 mise use -g github:Zanooda/storoslop
 ```
 
-macOS · Linux · Windows · 源码构建需要 bun ≥ 1.4.4
+macOS · Linux · Windows · 源码构建需要 bun ≥ 1.4.5
 
 ### 卸载
 
@@ -593,7 +593,7 @@ storoslop 会从 `.claude`、`.codex`、`.opencode`/`opencode.json`、`.agents`�
 
 ### 可扩展性
 
-让 storoslop 写出你缺少的那部分，然后执行 `/reload-plugins`。可以只留在本地，也可以放进 `marketplace` 分发，或发布到 npm。
+让 storoslop 写出你缺少的那部分，然后执行 `/reload`。可以只留在本地，也可以放进 `marketplace` 分发，或发布到 npm。
 
 ## 理念
 
@@ -607,13 +607,13 @@ storoslop 派生自 [Mario Zechner](https://github.com/mariozechner) 的 [pi-mon
 
 ### 上游基线与整合
 
-除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `91bfdd798e`**，于 2026-12-14 合并；本 fork 自身的目标版本为 `1.3.8`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
+除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `5ce928e046`**，于 2026-12-18 合并；本 fork 自身的目标版本为 `1.6.4`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
 
 **保留 fork 的部分**（fork 有意分叉之处予以保留）：
 
 - storoslop 品牌重命名与托管截图资源
-- `1.3.x` → `1.3.8` 的版本谱系，覆盖 `Cargo.toml` 工作区版本与各工作区 `packages/*/package.json` 版本（根 `package.json` 不含 version 字段；非谱系包 `browser-relay`、`collab-web`、`metaharness`、`typescript-edit-benchmark` 各自维护自己的版本）
-- `bun@1.4.4` + `@types/bun` 版本固定（合并的上游已删除 1.4 之前的运行时兼容层——cowork 中止落定与 YAML 序列化稳定性——因此不再支持 1.3.x）
+- `1.6.4` 版本谱系，覆盖 `Cargo.toml` 工作区版本与各工作区 `packages/*/package.json` 版本（根 `package.json` 不含 version 字段；非谱系包 `browser-relay`、`collab-web`、`metaharness`、`typescript-edit-benchmark` 各自维护自己的版本）
+- `bun@1.4.5` + `@types/bun` 版本固定（delta tunnel 需要 raw-dictionary zstd 支持，合并的上游也已删除 1.4 之前的运行时兼容层，包括 cowork 中止落定与 YAML 序列化稳定性，因此不再支持 1.3.x）
 - ghostty-web TUI 引擎
 - 单提供商模型注册表，读取时合并内置的 storoslop 模型
 - GitHub Release 更新流程（仅二进制安装器；无 npm / canary / `updateViaManager`）
@@ -671,6 +671,10 @@ storoslop 派生自 [Mario Zechner](https://github.com/mariozechner) 的 [pi-mon
 - 浏览器标签页归属于打开它的智能体而非其对话 id，因此子智能体的 `browser.close({ all: true })` 不再关闭父智能体的标签页，标签页也能在 `/new`、`/resume`、fork 和 branch 后存活
 - `models.yml` 的 `tokenizer:` 覆盖（自定义模型或覆盖条目上的 `tokenizer: cl100k`）
 - Linux `agent.db` 损坏修复：grep、`read`、bash 工具、扩展和 eval 在本进程持有数据库时读取它，不再抹掉已存储的登录信息；`write`/`tts` 现在拒绝覆盖本进程已打开的数据库
+- Stencil Cloud pass 提供商、delta tunnel、计划速度控制与储备重置额度；Parallel 网页搜索可经 Stencil Cloud 路由
+- Computer-use 智能体光标、实时绘图与范围化观察辅助功能、更严格的本地控制确认，以及 Windows 接管中断
+- `/reload` 提示词/上下文重新读取，以及 `/btw` 后续提问与引导
+- 可跨守护进程断连与重启保留的会话租约；metaharness 主机环境隔离与验证器日志隔离
 
 ### 项目输入与信任
 

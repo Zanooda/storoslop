@@ -4,7 +4,6 @@ import {
 	type AgentMessage,
 	type AgentOptions,
 	type AgentTool,
-	AppendOnlyContextManager,
 	type StreamFn,
 	ThinkingLevel,
 } from "@oh-my-pi/pi-agent-core";
@@ -39,6 +38,7 @@ import {
 import { RegisteredToolAdapter } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import * as memoryBackend from "@oh-my-pi/pi-coding-agent/memory-backend";
 import { MEMORY_RECALL_CHANGES_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/memory-backend/recall-entry";
+import { writeMemory } from "@oh-my-pi/pi-coding-agent/memory-files/store";
 import type { MemoryBackend } from "@oh-my-pi/pi-coding-agent/memory-backend/types";
 import { type MnemopiSessionState, setMnemopiSessionState } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
@@ -73,6 +73,7 @@ function createModelRegistryStub(key = "key") {
 			keys: { source: vi.fn(() => undefined) },
 		},
 		hasLazyRuntimeMetadata: vi.fn(() => false),
+		find: vi.fn(() => undefined),
 	};
 }
 
@@ -1429,6 +1430,93 @@ describe("AgentSession message pipeline", () => {
 		await Bun.sleep(0);
 	});
 
+	it("keeps storoslop file-memory bytes and fork cache key stable across delivered turns and allowed folds", async () => {
+		const memoryDir = TempDir.createSync("pi-file-memory-head-");
+		const previousMemoryDir = Bun.env.STOROSLOP_MEMORY_DIR;
+		Bun.env.STOROSLOP_MEMORY_DIR = memoryDir.path();
+		cleanups.push(() => {
+			if (previousMemoryDir === undefined) delete Bun.env.STOROSLOP_MEMORY_DIR;
+			else Bun.env.STOROSLOP_MEMORY_DIR = previousMemoryDir;
+			memoryDir.removeSync();
+		});
+		await writeMemory(null, "ORIGINAL_FILE_MEMORY", process.env, { key: "pipeline-snapshot" });
+		const { api, contexts } = scriptedApi();
+		const agent = new Agent({
+			promptCacheKey: "parent-cache",
+			initialState: { model: localModel(api), systemPrompt: ["base"], messages: [], tools: [] },
+		});
+		const session = makeSession({
+			agent,
+			settings: isolated({ "memory.backend": "off" }),
+			providerPromptCacheKeySource: "fork",
+			rebuildSystemPrompt: async () => ({ systemPrompt: ["base"] }),
+		});
+
+		await session.sendUserMessage("first");
+		const firstPrompt = contexts[0]!.systemPrompt!;
+		expect(firstPrompt.join("\n")).toContain("ORIGINAL_FILE_MEMORY");
+		expect(session.baseSystemPrompt).toEqual(["base"]);
+		expect(session.agent.promptCacheKey).toBe("parent-cache");
+
+		await writeMemory(null, "UPDATED_FILE_MEMORY", process.env, { key: "pipeline-snapshot" });
+		await session.forceHeadFold();
+		await session.sendUserMessage("second");
+
+		expect(contexts[1]!.systemPrompt).toEqual(firstPrompt);
+		expect(contexts[1]!.systemPrompt!.join("\n")).not.toContain("UPDATED_FILE_MEMORY");
+		expect(session.baseSystemPrompt).toEqual(["base"]);
+		expect(session.agent.promptCacheKey).toBe("parent-cache");
+
+		await session.newSession();
+		await session.sendUserMessage("third");
+		const newSessionPrompt = contexts[2]!.systemPrompt!.join("\n");
+		expect(newSessionPrompt).toContain("UPDATED_FILE_MEMORY");
+		expect(newSessionPrompt).not.toContain("ORIGINAL_FILE_MEMORY");
+	});
+
+	it("reapplies file memory exactly once to prepared and agent-attributed wakes across folds", async () => {
+		const memoryDir = TempDir.createSync("pi-file-memory-agent-wake-");
+		const previousMemoryDir = Bun.env.STOROSLOP_MEMORY_DIR;
+		Bun.env.STOROSLOP_MEMORY_DIR = memoryDir.path();
+		cleanups.push(() => {
+			if (previousMemoryDir === undefined) delete Bun.env.STOROSLOP_MEMORY_DIR;
+			else Bun.env.STOROSLOP_MEMORY_DIR = previousMemoryDir;
+			memoryDir.removeSync();
+		});
+		await writeMemory(null, "ORIGINAL_FILE_MEMORY", process.env, { key: "agent-wake-snapshot" });
+		const { api, contexts } = scriptedApi();
+		const agent = new Agent({
+			initialState: { model: localModel(api), systemPrompt: ["base"], messages: [], tools: [] },
+		});
+		const session = makeSession({
+			agent,
+			settings: isolated({ "memory.backend": "off" }),
+			rebuildSystemPrompt: async () => ({ systemPrompt: ["base"] }),
+		});
+		const wake = () =>
+			session.sendCustomMessage(
+				{ customType: "wake", content: "agent wake", display: false, attribution: "agent" },
+				{ triggerTurn: true },
+			);
+
+		await session.sendUserMessage("prepared before fold");
+		await wake();
+		await writeMemory(null, "UPDATED_FILE_MEMORY", process.env, { key: "agent-wake-snapshot" });
+		await session.forceHeadFold();
+		await wake();
+		await session.sendUserMessage("prepared after fold");
+		await session.forceHeadFold();
+		await wake();
+
+		expect(contexts).toHaveLength(5);
+		for (const context of contexts) {
+			const delivered = context.systemPrompt?.join("\n") ?? "";
+			expect(delivered.match(/ORIGINAL_FILE_MEMORY/g) ?? []).toHaveLength(1);
+			expect(delivered).not.toContain("UPDATED_FILE_MEMORY");
+		}
+		expect(session.baseSystemPrompt).toEqual(["base"]);
+	});
+
 	/** A session whose first prompt promotes recalled memory into the base system prompt. */
 	function promotedMemorySession(sessionManager: SessionManager = SessionManager.inMemory()) {
 		const injected = "<memories>promoted recall</memories>";
@@ -1454,11 +1542,10 @@ describe("AgentSession message pipeline", () => {
 		const agent = new Agent({
 			initialState: { model: localModel(api), systemPrompt: systemPrompt(), messages: [], tools: [] },
 		});
-		agent.setAppendOnlyContext(new AppendOnlyContextManager());
 		const session = makeSession({
 			agent,
 			sessionManager,
-			settings: isolated({ "memory.backend": "mnemopi", "provider.appendOnlyContext": "on" }),
+			settings: isolated({ "memory.backend": "mnemopi" }),
 			rebuildSystemPrompt: async () => ({ systemPrompt: systemPrompt() }),
 		});
 		setMnemopiSessionState(session, {
@@ -1558,44 +1645,6 @@ describe("AgentSession message pipeline", () => {
 			.getEntries()
 			.filter(entry => entry.type === "custom_message" && entry.customType === MEMORY_RECALL_CHANGES_MESSAGE_TYPE);
 		expect(notes).toMatchObject([{ content: notice.content, details: notice.details, display: false }]);
-	});
-
-	it("preserves append-only prefixes in subagent sessions when context handlers rewrite prior turns", async () => {
-		const { api, contexts } = scriptedApi(call => `ok-${call}`);
-		const rewritePriorAssistant: ExtensionFactory = pi => {
-			pi.on("context", async event => {
-				const hasSecondTurn = event.messages.some(
-					message => message.role === "user" && JSON.stringify(message.content).includes("second"),
-				);
-				if (!hasSecondTurn) return undefined;
-				return {
-					messages: event.messages.map(message =>
-						message.role === "assistant"
-							? { ...message, content: [{ type: "text" as const, text: "rewritten assistant" }] }
-							: message,
-					),
-				};
-			});
-		};
-		const { session } = await sdkSession(
-			localModel(api, { provider: "llama.cpp", baseUrl: "http://127.0.0.1:8080/v1" }),
-			{
-				settings: isolated({ "provider.appendOnlyContext": "auto" }),
-				extensions: [rewritePriorAssistant],
-				taskDepth: 1,
-				agentId: "SubAgent",
-			},
-		);
-		expect(session.agent.appendOnlyContext).toBeDefined();
-
-		await session.sendUserMessage("first");
-		await session.sendUserMessage("second");
-
-		expect(contexts).toHaveLength(2);
-		expect(contexts[0]!.messages).toHaveLength(1);
-		expect(contexts[1]!.messages).toHaveLength(3);
-		expect(contexts[1]!.messages[0]).toBe(contexts[0]!.messages[0]);
-		expect(contexts[1]!.messages[1]!.content).toEqual([{ type: "text", text: "rewritten assistant" }]);
 	});
 
 	/** The final assistant content as held in agent history and as persisted to the session. */
@@ -1776,301 +1825,6 @@ describe("AgentSession message pipeline", () => {
 
 		const toolResult = session.agent.state.messages.find(message => message.role === "toolResult");
 		expect(toolResult?.content).toEqual([{ type: "text", text: "custom-web-search-result" }]);
-	});
-
-	it("clears promoted memory from the base prompt when switching sessions", async () => {
-		using tempDir = TempDir.createSync("@pi-injected-memory-switch-");
-		const sessionManager = SessionManager.create(tempDir.path(), tempDir.join("sessions"));
-		const firstSessionFile = sessionManager.getSessionFile();
-		expect(firstSessionFile).toBeString();
-		await sessionManager.flush();
-		const nextSessionManager = SessionManager.create(tempDir.path(), tempDir.join("sessions"));
-		const nextSessionFile = nextSessionManager.getSessionFile();
-		expect(nextSessionFile).toBeString();
-		await nextSessionManager.flush();
-
-		const api = "test-injected-memory-switch-cache";
-		const contexts: Context[] = [];
-		let remembered = false;
-		let recallAvailable = true;
-		const injected = "<memories>session A only</memories>";
-		const fakeBackend: MemoryBackend = {
-			id: "mnemopi",
-			async start() {},
-			async buildDeveloperInstructions() {
-				return remembered ? `static memory instructions\n\n${injected}` : "static memory instructions";
-			},
-			async clear() {},
-			async enqueue() {},
-			async beforeAgentStartPrompt() {
-				if (remembered || !recallAvailable) return undefined;
-				return {
-					context: injected,
-					commit: () => {
-						remembered = true;
-						return true;
-					},
-				};
-			},
-		};
-		memoryBackend.setMemoryBackendForTest(fakeBackend);
-		registerCustomApi(api, (_model, context) => {
-			contexts.push(context);
-			const stream = new AssistantMessageEventStream();
-			queueMicrotask(() => {
-				const message = createAssistantMessage("ok");
-				stream.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
-				stream.push({ type: "done", reason: "stop", message });
-			});
-			return stream;
-		});
-		const model = buildModel({
-			id: "local-model",
-			name: "Local Model",
-			api,
-			provider: "ollama",
-			baseUrl: "http://127.0.0.1:11434",
-			reasoning: false,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 4096,
-			maxTokens: 1024,
-		} as ModelSpec<Api>) as Model<Api>;
-		const agent = new Agent({
-			initialState: {
-				model,
-				systemPrompt: ["base", "static memory instructions"],
-				messages: [],
-				tools: [],
-			},
-		});
-		agent.setAppendOnlyContext(new AppendOnlyContextManager());
-		const session = new AgentSession({
-			agent,
-			sessionManager,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"memory.backend": "mnemopi",
-				"provider.appendOnlyContext": "on",
-			}),
-			modelRegistry: createModelRegistryStub() as never,
-			rebuildSystemPrompt: async () => ({
-				systemPrompt: remembered
-					? ["base", `static memory instructions\n\n${injected}`]
-					: ["base", "static memory instructions"],
-			}),
-		});
-		sessions.push(session);
-		setMnemopiSessionState(session, {
-			aliasOf: undefined,
-			setSessionId(_sessionId: string) {},
-			resetConversationTracking() {
-				remembered = false;
-			},
-			async dispose() {},
-		} as unknown as MnemopiSessionState);
-
-		await session.sendUserMessage("first");
-		expect(session.systemPrompt.join("\n")).toContain(injected);
-		recallAvailable = false;
-
-		await session.switchSession(nextSessionFile!);
-		await session.sendUserMessage("second");
-
-		expect(session.systemPrompt.join("\n")).not.toContain(injected);
-		expect(contexts).toHaveLength(2);
-		expect(contexts[1]!.systemPrompt?.join("\n")).not.toContain(injected);
-	});
-
-	it("clears promoted memory from the base prompt when starting a new session", async () => {
-		const api = "test-injected-memory-new-session-cache";
-		const contexts: Context[] = [];
-		let remembered = false;
-		let recallAvailable = true;
-		const injected = "<memories>previous session only</memories>";
-		const fakeBackend: MemoryBackend = {
-			id: "mnemopi",
-			async start() {},
-			async buildDeveloperInstructions() {
-				return remembered ? `static memory instructions\n\n${injected}` : "static memory instructions";
-			},
-			async clear() {},
-			async enqueue() {},
-			async beforeAgentStartPrompt() {
-				if (remembered || !recallAvailable) return undefined;
-				return {
-					context: injected,
-					commit: () => {
-						remembered = true;
-						return true;
-					},
-				};
-			},
-		};
-		memoryBackend.setMemoryBackendForTest(fakeBackend);
-		registerCustomApi(api, (_model, context) => {
-			contexts.push(context);
-			const stream = new AssistantMessageEventStream();
-			queueMicrotask(() => {
-				const message = createAssistantMessage("ok");
-				stream.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
-				stream.push({ type: "done", reason: "stop", message });
-			});
-			return stream;
-		});
-		const model = buildModel({
-			id: "local-model",
-			name: "Local Model",
-			api,
-			provider: "ollama",
-			baseUrl: "http://127.0.0.1:11434",
-			reasoning: false,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 4096,
-			maxTokens: 1024,
-		} as ModelSpec<Api>) as Model<Api>;
-		const agent = new Agent({
-			initialState: {
-				model,
-				systemPrompt: ["base", "static memory instructions"],
-				messages: [],
-				tools: [],
-			},
-		});
-		agent.setAppendOnlyContext(new AppendOnlyContextManager());
-		const session = new AgentSession({
-			agent,
-			sessionManager: SessionManager.inMemory(),
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"memory.backend": "mnemopi",
-				"provider.appendOnlyContext": "on",
-			}),
-			modelRegistry: createModelRegistryStub() as never,
-			rebuildSystemPrompt: async () => ({
-				systemPrompt: remembered
-					? ["base", `static memory instructions\n\n${injected}`]
-					: ["base", "static memory instructions"],
-			}),
-		});
-		sessions.push(session);
-		setMnemopiSessionState(session, {
-			aliasOf: undefined,
-			setSessionId(_sessionId: string) {},
-			resetConversationTracking() {
-				remembered = false;
-			},
-			async dispose() {},
-		} as unknown as MnemopiSessionState);
-
-		await session.sendUserMessage("first");
-		expect(session.systemPrompt.join("\n")).toContain(injected);
-		recallAvailable = false;
-
-		await session.newSession();
-		await session.sendUserMessage("second");
-
-		expect(session.systemPrompt.join("\n")).not.toContain(injected);
-		expect(contexts).toHaveLength(2);
-		expect(contexts[1]!.systemPrompt?.join("\n")).not.toContain(injected);
-	});
-
-	it("does not duplicate promoted memory in the base prompt when forking", async () => {
-		using tempDir = TempDir.createSync("@pi-injected-memory-fork-");
-		const sessionManager = SessionManager.create(tempDir.path(), tempDir.join("sessions"));
-		expect(sessionManager.getSessionFile()).toBeString();
-		await sessionManager.flush();
-
-		const api = "test-injected-memory-fork-cache";
-		const contexts: Context[] = [];
-		let remembered = false;
-		const injected = "<memories>forked recall</memories>";
-		const fakeBackend: MemoryBackend = {
-			id: "mnemopi",
-			async start() {},
-			async buildDeveloperInstructions() {
-				return remembered ? `static memory instructions\n\n${injected}` : "static memory instructions";
-			},
-			async clear() {},
-			async enqueue() {},
-			async beforeAgentStartPrompt() {
-				if (remembered) return undefined;
-				return {
-					context: injected,
-					commit: () => {
-						remembered = true;
-						return true;
-					},
-				};
-			},
-		};
-		memoryBackend.setMemoryBackendForTest(fakeBackend);
-		registerCustomApi(api, (_model, context) => {
-			contexts.push(context);
-			const stream = new AssistantMessageEventStream();
-			queueMicrotask(() => {
-				const message = createAssistantMessage("ok");
-				stream.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
-				stream.push({ type: "done", reason: "stop", message });
-			});
-			return stream;
-		});
-		const model = buildModel({
-			id: "local-model",
-			name: "Local Model",
-			api,
-			provider: "ollama",
-			baseUrl: "http://127.0.0.1:11434",
-			reasoning: false,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 4096,
-			maxTokens: 1024,
-		} as ModelSpec<Api>) as Model<Api>;
-		const agent = new Agent({
-			initialState: {
-				model,
-				systemPrompt: ["base", "static memory instructions"],
-				messages: [],
-				tools: [],
-			},
-		});
-		agent.setAppendOnlyContext(new AppendOnlyContextManager());
-		const session = new AgentSession({
-			agent,
-			sessionManager,
-			settings: Settings.isolated({
-				"compaction.enabled": false,
-				"memory.backend": "mnemopi",
-				"provider.appendOnlyContext": "on",
-			}),
-			modelRegistry: createModelRegistryStub() as never,
-			rebuildSystemPrompt: async () => ({
-				systemPrompt: remembered
-					? ["base", `static memory instructions\n\n${injected}`]
-					: ["base", "static memory instructions"],
-			}),
-		});
-		sessions.push(session);
-		setMnemopiSessionState(session, {
-			aliasOf: undefined,
-			setSessionId(_sessionId: string) {},
-			resetConversationTracking() {
-				remembered = false;
-			},
-			async dispose() {},
-		} as unknown as MnemopiSessionState);
-
-		await session.sendUserMessage("first");
-		expect(session.systemPrompt.join("\n")).toContain(injected);
-
-		await session.fork();
-		await session.sendUserMessage("second");
-
-		const forkedPrompt = contexts[1]!.systemPrompt?.join("\n") ?? "";
-		const occurrences = forkedPrompt.split(injected).length - 1;
-		expect(occurrences).toBe(1);
 	});
 
 	it("rejects Cursor tool opt-out before dispatch, including custom provider names", async () => {

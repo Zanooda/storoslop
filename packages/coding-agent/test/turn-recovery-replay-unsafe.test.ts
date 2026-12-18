@@ -5,7 +5,11 @@ import * as AIError from "@oh-my-pi/pi-ai/error";
 import { kCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model, Usage } from "@oh-my-pi/pi-catalog/types";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import {
+	enforceChatProviderRestrictionForTest,
+	ModelRegistry,
+	resetChatProviderRestrictionForTest,
+} from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import {
@@ -174,7 +178,8 @@ function createHost(current: Model = model, options: HostOptions = {}): TurnReco
 		sessionMessageAlreadyPersisted: () => false,
 		setModelWithProviderSessionReset: async () => {},
 		resolveActiveEditMode: () => "hashline",
-		syncAfterModelChange: async () => {},
+		reconcileHead: async () => {},
+		forceHeadFold: async () => {},
 		resetCurrentResponsesProviderSession: () => {},
 		maybeAutoRedeemReset: async () => ({ restored: false }),
 		runAutoCompaction: async () => ({ continuationScheduled: false }) as RecoveryCompactionResult,
@@ -210,6 +215,24 @@ describe("TurnRecovery replay-unsafe output classification", () => {
 	});
 
 	afterEach(() => mock.restore());
+
+	describe("restricted chat fallback policy", () => {
+		beforeAll(enforceChatProviderRestrictionForTest);
+		afterAll(resetChatProviderRestrictionForTest);
+
+		it("refuses an excluded catalog fallback even when a caller supplies a key", async () => {
+			authStorage.keys.setRuntime(mini.provider, "test-key");
+			const recovery = rec({ fallbackChains: CHAIN });
+			await expect(
+				recovery.applyRetryFallbackCandidate(
+					"default",
+					{ raw: MINI, provider: mini.provider, id: mini.id, thinkingLevel: undefined },
+					SONNET,
+					{ apiKey: "test-key", cause: { trigger: "request-error" } },
+				),
+			).rejects.toThrow(`Retry fallback model not found: ${MINI}`);
+		});
+	});
 
 	describe("fallback application races", () => {
 		function fallbackSetup(blockOn: "reconcile" | "event") {

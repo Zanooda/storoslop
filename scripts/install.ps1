@@ -46,7 +46,7 @@ $NativeArchitecture = switch ($RawArchitecture.ToUpperInvariant()) {
     default { throw "Unsupported Windows architecture: $RawArchitecture" }
 }
 $BinaryName = "storoslop-windows-$NativeArchitecture.exe"
-$MinimumBunVersion = "1.4.4"
+$MinimumBunVersion = "1.4.5"
 
 # PowerShell 5.1 raises a terminating NativeCommandError for any line a native
 # executable writes to stderr while $ErrorActionPreference is "Stop", regardless

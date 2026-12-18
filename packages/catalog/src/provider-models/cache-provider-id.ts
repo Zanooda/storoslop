@@ -13,6 +13,7 @@ import {
 	normalizeSingularityApiBaseUrl,
 } from "../wire/singularityapi";
 import { OTARI_US_BASE_URL } from "../wire/otari";
+import { normalizeStencilCloudOrigin } from "../wire/stencil-cloud";
 
 export interface ModelCacheProviderIdOptions extends AccountScope {
 	apiKey?: string;
@@ -60,26 +61,46 @@ const CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS: Readonly<Record<string, true>> = 
 	verda: true,
 };
 
+function deploymentCredentialCacheScope(baseUrl: string, apiKey: string | undefined): string {
+	return new Bun.CryptoHasher("sha256")
+		.update(baseUrl)
+		.update("\0")
+		.update(apiKey ?? "")
+		.digest("hex");
+}
+
+/** Whether KDL scopes this provider's roster cache to its deployment and resolved credential. */
+export function isDeploymentCredentialModelCacheProvider(providerId: string): boolean {
+	return providerEntry(providerId)?.modelCacheScope === "deployment-credential";
+}
+
 /**
  * Cache namespace for a provider's auth-gateway roster (`transport: "pi-native"`).
  * Scoped by gateway and configured bearer: a client-scoped gateway token lists
  * only its granted models and the roster replaces the provider's catalog, so
  * another gateway's or token's rows must never serve this one. `apiKey` is the
  * configured value (a literal, env name, or `!command`), never resolved, so
- * startup can name the namespace without running a command. Distinct from the
- * provider's own namespace, which holds its direct roster.
+ * startup can name the namespace without running a command. A deployment-credential
+ * cache scope instead uses the resolved bearer: one configured env name can switch workspaces.
+ * Distinct from the provider's own namespace, which holds its direct roster.
  */
 export function resolvePiNativeModelCacheProviderId(
 	providerId: string,
 	scope: { baseUrl: string; apiKey?: string },
 ): string {
 	const baseUrl = scope.baseUrl.trim().replace(/\/+$/, "");
+	if (isDeploymentCredentialModelCacheProvider(providerId)) {
+		return `${providerId}:pi-native-v2:${deploymentCredentialCacheScope(baseUrl, scope.apiKey)}`;
+	}
 	return `${providerId}:pi-native-v1:${Bun.hash(`${scope.apiKey ?? ""}\u0000${baseUrl}`).toString(36)}`;
 }
 
 /** Whether a provider's model-cache namespace requires its resolved credential. */
 export function isCredentialScopedModelCacheProvider(providerId: string): boolean {
-	return CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS[providerId] === true;
+	return (
+		CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS[providerId] === true ||
+		isDeploymentCredentialModelCacheProvider(providerId)
+	);
 }
 
 export function getDefaultModelDiscoveryBaseUrl(providerId: string): string | undefined {
@@ -149,6 +170,9 @@ function jwtCredentialSubject(apiKey: string): string | undefined {
 
 /** Resolve the cache namespace used by a provider's model-manager options without constructing those options. */
 export function resolveModelCacheProviderId(providerId: string, options: ModelCacheProviderIdOptions = {}): string {
+	if (isDeploymentCredentialModelCacheProvider(providerId)) {
+		return `${providerId}:models-v2:${deploymentCredentialCacheScope(normalizeStencilCloudOrigin(options.baseUrl), options.apiKey)}`;
+	}
 	switch (providerId) {
 		case "openai-codex": {
 			// The backend filters the roster by client version. A Codex-compatible

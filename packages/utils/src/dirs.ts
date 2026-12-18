@@ -38,6 +38,12 @@ export const VERSION: string = packageJson.version;
 /** Default User-Agent header string (e.g. "omp/17.2.12") */
 export const USER_AGENT = `storoslop/${VERSION}`;
 
+/**
+ * Client identity with its platform in release-asset naming:
+ * `storoslop/<version> (<os>-<arch>)`.
+ */
+export const CLIENT_IDENTITY = `${USER_AGENT} (${process.platform === "win32" ? "windows" : process.platform}-${process.arch})`;
+
 /** Minimum Bun version */
 export const MIN_BUN_VERSION: string = packageJson.engines.bun.replace(/[^0-9.]/g, "");
 
@@ -1213,6 +1219,11 @@ export function getModelDbPath(agentDir?: string): string {
  */
 export function getAgentCacheDir(agentDir?: string): string {
 	return dirs.agentSubdir(agentDir, "cache", "cache");
+}
+
+/** Get the models catalog copy kept between sessions (~/.storoslop/agent/cache/models-catalog.bin; XDG default: $XDG_CACHE_HOME/storoslop/cache/models-catalog.bin). */
+export function getModelCatalogCachePath(agentDir?: string): string {
+	return path.join(getAgentCacheDir(agentDir), "models-catalog.bin");
 }
 
 /** Get the tiny title model cache directory (~/.omp/agent/cache/tiny-models; XDG default: $XDG_CACHE_HOME/omp/cache/tiny-models). */

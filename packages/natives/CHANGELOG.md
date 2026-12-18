@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+## [19.7.1] - 2026-12-17
+
+### Fixed
+
+- The agent cursor now stops when a drag is released, refused, or canceled on macOS, Windows, and X11 ([#22964](https://github.com/can1357/oh-my-pi/pull/22964) by [@will-bogusz](https://github.com/will-bogusz)).
+- On Windows and X11, moving the agent cursor over a window no longer hides existing annotations or prevents new ones from appearing. On X11, it also no longer causes `presentCanvas` to fail with `WindowUnavailable` ([#22965](https://github.com/can1357/oh-my-pi/pull/22965) by [@will-bogusz](https://github.com/will-bogusz), [#23063](https://github.com/can1357/oh-my-pi/pull/23063) by [@will-bogusz](https://github.com/will-bogusz)).
+- The `diff` builtin now accepts options between its two file operands ([#23186](https://github.com/can1357/oh-my-pi/pull/23186) by [@alphastorm](https://github.com/alphastorm)).
+- On Windows, `computer` can now click a WPF button in a background window without bringing the window forward or switching to takeover mode, as long as the click point is unobstructed. This matches `press()` behavior ([#21900](https://github.com/can1357/oh-my-pi/pull/21900) by [@will-bogusz](https://github.com/will-bogusz)).
+
+## [19.7.0] - 2026-12-15
+
+### Breaking Changes
+
+- `LiveWebRtcPeer` now captures its own microphone input; remove calls to `pushAudio()`. Use `inputDeviceId` to select the microphone. Echo cancellation, noise suppression, and automatic gain control are enabled by default and configurable with `echoCancellation`, `noiseSuppression`, and `autoGain`. The `onLevels` callback now receives `{ input, output }` instead of a single output level.
+- Replace `DesktopSession.axQuery` with `axFind`. It returns `{ nodes, complete, visited, truncated, unread }` so callers can tell a complete search with no matches from an incomplete search.
+- Use `AudioCapture.open(sampleRate, onAudio)` instead of the constructor. Microphone opens run asynchronously, one at a time. Call `wait()` to get the capture or `cancel()` to stop waiting and release the microphone if it opens later ([#23002](https://github.com/can1357/oh-my-pi/pull/23002) by [@brymko](https://github.com/brymko)).
+
+### Added
+
+- List microphones and speakers with `listAudioDevices()`. Select a microphone with `AudioCapture.open(rate, onAudio, { deviceId })` or a speaker with the `LiveWebRtcPeer` option `outputDeviceId`.
+- Inspect per-call audio quality with `LiveWebRtcPeer.stats()`, including packet loss, concealed frames, Opus mode and bandwidth, bitrate, jitter, packet arrival gaps, playback buffer depth, and underruns. Set `PI_LIVE_AUDIO_DUMP=<dir>` to save decoded and played audio and raw and processed microphone audio as WAV files.
+- `DesktopSession` can bind captures to a verified window owner, sample raw frames, track accessibility tree changes, and manage bounded gestures. Use `canvasBasis` to anchor annotations to a window without reading its pixels.
+- Present annotations in a click-through canvas for `durationMs` (60 seconds by default, up to 10 minutes), even after the presenting run ends. The canvas can also be dismissed, interrupted, or stopped with `cancel()`. Edits animate live, and `addMany` adds marks atomically and reveals them in order. Canvases support up to 16,384 marks, 262,144 path points, and 8 MiB per command, with named limit errors and fill-only rectangles and circles via `strokeWidth: 0`.
+- Desktop pointer actions show a separate animated agent cursor on macOS, Windows, and composited X11. It does not move the user's pointer or appear in captures. Disable it with `DesktopSessionOptions.agentCursor` or check availability with `DesktopFeatureCapabilities.agentCursor`.
+- On macOS, accessibility trees and `axSnapshotDelta` include destination URLs for links, web areas, and file rows, excluding inline `data:` URLs. Page navigation now appears as a changed web area.
+- Local viewer snapshots, target-local paste, and separately authorized system-output recording now report their platform and target restrictions without expanding access. On macOS and Windows, system-output recordings preserve silent intervals and return a silent WAV when nothing plays.
+
+### Fixed
+
+- Renaming a window no longer invalidates its canvas basis, scoped observations, or owner verification. Calling `canvasBasis` again preserves existing canvases. Canvas errors now distinguish invalid marks from stale geometry and explain when to list scenes with `canvases` or rebind after a move or resize.
+- On macOS, accessibility clicks target a visible part of a control or refuse the click if none is reachable. Background clicks can scroll eligible clipped controls into view and verify the target before clicking. Accessibility reads handle briefly busy apps, stop on unresponsive apps, prioritize visible rows in large tables, and wait for Chromium and Electron renderers without exceeding the call's remaining time.
+- Window reads after input now briefly wait for the UI to settle before taking captures, observations, or accessibility results—up to 1.5 seconds on macOS and 0.6 seconds elsewhere.
+- Named punctuation keys (`minus`, `equal`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `backquote`, `bracketleft`, and `bracketright`) now use the main keyboard. Unknown key names suggest close matches.
+- When a desktop addon is older than its host, the error now lists missing methods, the addon path and release, and how to rebuild it.
+- On X11 and Wayland, `scroll` now interprets `dx` and `dy` as pixels, matching Windows at one wheel notch per 100 pixels. Scrolls over 27,300 pixels per axis are rejected.
+- On Windows, takeover input now stops with `UserIntervened` at the user's first keystroke, click, or pointer movement and releases any held keys or buttons.
+- Stale native addon caches are now cleaned up reliably on macOS hosts running many processes.
+
 ## [19.6.0] - 2026-12-12
 
 ### Changed
@@ -2483,3 +2521,4 @@
 - Removed `src/search-db.ts` and `src/search-db-types.ts`
 
 Older entries are archived in [packages/natives/CHANGELOG.md@4a1fc0e87afa](https://github.com/can1357/oh-my-pi/blob/4a1fc0e87afa81e01a88504c21d4150416f8d7de/packages/natives/CHANGELOG.md).
+Older entries are archived in [packages/natives/CHANGELOG.md@7355b4316582](https://github.com/can1357/oh-my-pi/blob/7355b4316582187c082c47cab951f128d4153e3b/packages/natives/CHANGELOG.md).

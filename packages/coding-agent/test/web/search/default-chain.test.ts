@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { AuthStorage } from "@oh-my-pi/pi-ai";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgProvidersWebKeyless, cfgRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/settings";
+import {
+	cfgProvidersStencilCloudSearch,
+	cfgProvidersWebKeyless,
+	cfgRetryFallbackChains,
+} from "@oh-my-pi/pi-coding-agent/session/settings";
 import { type RunSearchQueryOptions, runSearchQuery } from "@oh-my-pi/pi-coding-agent/web/search";
 import * as provider from "@oh-my-pi/pi-coding-agent/web/search/provider";
 import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
@@ -17,10 +21,12 @@ describe("default web chain", () => {
 	let authStorage: AuthStorage;
 	let modelRegistry: ModelRegistry;
 	let attempted: string[];
+	let received: SearchParams[];
 
 	/** Records each attempted `provider/id` and fails so the chain keeps walking. */
 	const recordAndFail = async (params: SearchParams): Promise<SearchResponse> => {
 		attempted.push(`${params.model.provider}/${params.model.id}`);
+		received.push(params);
 		throw new Error("try next");
 	};
 
@@ -54,6 +60,7 @@ describe("default web chain", () => {
 		}
 		modelRegistry = new ModelRegistry(authStorage, undefined, { settings });
 		attempted = [];
+		received = [];
 		vi.spyOn(provider, "getGroundedSearchProvider").mockResolvedValue(grounded(recordAndFail));
 		vi.spyOn(provider, "getSearchProvider").mockResolvedValue(grounded(recordAndFail));
 	});
@@ -70,6 +77,17 @@ describe("default web chain", () => {
 	function run(query: { query: string; model?: string }, extra: RunSearchQueryOptions = {}) {
 		return runSearchQuery(query, { authStorage, modelRegistry, ...extra });
 	}
+
+	it("keeps Stencil Cloud search off by default and forwards explicit opt-in", async () => {
+		const query = { query: "anything", model: "web/parallel" };
+		await run(query, { settings });
+		expect(received.map(params => params.stencilCloudAllowed)).toEqual([false]);
+
+		received = [];
+		cfgProvidersStencilCloudSearch.set(settings, true);
+		await run(query, { settings });
+		expect(received.map(params => params.stencilCloudAllowed)).toEqual([true]);
+	});
 
 	it("offline skips foreign search engines but still tries hosted search on the session provider", async () => {
 		await run(
@@ -170,6 +188,10 @@ describe("default web chain", () => {
 		/** Credentials and endpoints that would make a keyless-capable engine count as configured. */
 		const ENGINE_ENV = [
 			"PARALLEL_API_KEY",
+			// Stencil and Tern credentials must not count as Parallel authentication.
+			"STENCIL_API_KEY",
+			"TERN_PANE",
+			"TERN_PANE_SOCKET",
 			"EXA_API_KEY",
 			"FIRECRAWL_API_KEY",
 			"FIRECRAWL_BASE_URL",
@@ -214,6 +236,16 @@ describe("default web chain", () => {
 		it("still runs a keyless engine the request names", async () => {
 			await run({ query: "anything", model: "web/duckduckgo" });
 			expect(attempted).toEqual(["web/duckduckgo"]);
+		});
+
+		it("does not treat a Stencil credential as Parallel authentication", async () => {
+			process.env.STENCIL_API_KEY = "test-stencil-key";
+			cfgProvidersStencilCloudSearch.set(settings, true);
+			settings.setModelRole("web", "web/parallel");
+			cfgRetryFallbackChains.set(settings, { web: [] });
+			const result = await run({ query: "anything" }, { settings });
+			expect(attempted).toEqual([]);
+			expect(result.details.error).toContain("providers.webKeyless is off");
 		});
 	});
 });

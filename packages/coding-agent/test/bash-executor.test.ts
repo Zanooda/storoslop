@@ -17,6 +17,7 @@ import * as direnvModule from "@oh-my-pi/pi-coding-agent/exec/direnv";
 import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
 import { evaluateLoopCondition } from "@oh-my-pi/pi-coding-agent/modes/loop-condition";
 import {
+	attachedShellVisualization,
 	defaultShellVizPreferences,
 	persistedShellTrace,
 	readShellPresentation,
@@ -28,7 +29,7 @@ import { encodeTerminalImage } from "@oh-my-pi/pi-coding-agent/utils/terminal-gr
 import type { Shell, ShellRunResult } from "@oh-my-pi/pi-natives";
 import * as piNatives from "@oh-my-pi/pi-natives";
 import { $which, removeSyncWithRetries } from "@oh-my-pi/pi-utils";
-import { isShellTrace } from "@oh-my-pi/pi-wire";
+import { isShellTrace, type ShellTrace } from "@oh-my-pi/pi-wire";
 
 // Schema default for `tools.artifactHeadBytes` (20 KB) used by the output sink.
 const ARTIFACT_HEAD_BYTES_DEFAULT = 20 * 1024;
@@ -166,6 +167,120 @@ describe("executeBash", () => {
 		resetSettingsForTest();
 		vi.restoreAllMocks();
 		if (fs.existsSync(tempDir)) removeSyncWithRetries(tempDir);
+	});
+
+	it("does not resend a snapshot newer than the polled revision", async () => {
+		const started = path.join(tempDir, "started");
+		const release = path.join(tempDir, "release");
+		const nativeVersion = piNatives.RunTrace.prototype.version;
+		let probes = 0;
+		vi.spyOn(piNatives.RunTrace.prototype, "version").mockImplementation(function (this: piNatives.RunTrace) {
+			const seq = nativeVersion.call(this);
+			if (fs.existsSync(started)) {
+				// Simulate a native event landing after the first revision probe.
+				if (++probes === 1) return seq - 1;
+				if (probes === 2) queueMicrotask(() => fs.writeFileSync(release, ""));
+			}
+			return seq;
+		});
+		const frames: ShellTrace[] = [];
+		const result = await run(`/bin/sh -c ${shellQuote(awaitRelease(release, started))}`, {
+			onTrace: trace => frames.push(trace),
+		});
+		expect(result.exitCode).toBe(0);
+		expect(frames.some(frame => frame.status === undefined)).toBe(true);
+		expect(new Set(frames.map(frame => frame.seq)).size).toBe(frames.length);
+		expect(frames.at(-1)).toBe(result.trace);
+		expect(result.trace?.status).toBe(0);
+	});
+
+	// Native RunTrace state advances on the addon's thread, so these ABI tests require the real polling timer.
+	it("uses full snapshots when an older RunTrace has no delta method", async () => {
+		const prototype = piNatives.RunTrace.prototype;
+		const descriptor = Object.getOwnPropertyDescriptor(prototype, "snapshotSince");
+		if (!descriptor) throw new Error("Expected the current RunTrace to declare snapshotSince");
+		const nativeSnapshot = prototype.snapshot;
+		let fullSnapshots = 0;
+		vi.spyOn(prototype, "snapshot").mockImplementation(function (this: piNatives.RunTrace) {
+			fullSnapshots++;
+			return nativeSnapshot.call(this);
+		});
+		Object.defineProperty(prototype, "snapshotSince", { ...descriptor, value: undefined });
+		const release = path.join(tempDir, "release");
+		const frames: ShellTrace[] = [];
+		try {
+			const result = await run(`/bin/sh -c ${shellQuote(awaitRelease(release))}`, {
+				onTrace: trace => {
+					frames.push(trace);
+					if (trace.status === undefined && !fs.existsSync(release)) fs.writeFileSync(release, "");
+				},
+			});
+			expect(result.exitCode).toBe(0);
+			expect(fullSnapshots).toBeGreaterThanOrEqual(2);
+			expect(frames.length).toBeGreaterThanOrEqual(2);
+			expect(frames.at(-1)).toBe(result.trace);
+			expect(result.trace?.status).toBe(0);
+		} finally {
+			Object.defineProperty(prototype, "snapshotSince", descriptor);
+		}
+	});
+
+	it("keeps delta snapshots for live polls with the current RunTrace ABI", async () => {
+		const prototype = piNatives.RunTrace.prototype;
+		const nativeSnapshot = prototype.snapshot;
+		const nativeSnapshotSince = prototype.snapshotSince;
+		const deltaSeqs: number[] = [];
+		let fullSnapshots = 0;
+		vi.spyOn(prototype, "snapshot").mockImplementation(function (this: piNatives.RunTrace) {
+			fullSnapshots++;
+			return nativeSnapshot.call(this);
+		});
+		vi.spyOn(prototype, "snapshotSince").mockImplementation(function (this: piNatives.RunTrace, since: number) {
+			deltaSeqs.push(since);
+			return nativeSnapshotSince.call(this, since);
+		});
+		const release = path.join(tempDir, "release");
+		const frames: ShellTrace[] = [];
+		const result = await run(`/bin/sh -c ${shellQuote(awaitRelease(release))}`, {
+			onTrace: trace => {
+				frames.push(trace);
+				if (trace.status === undefined && !fs.existsSync(release)) fs.writeFileSync(release, "");
+			},
+		});
+		expect(result.exitCode).toBe(0);
+		expect(deltaSeqs.length).toBeGreaterThan(0);
+		expect(deltaSeqs[0]).toBe(0);
+		expect(fullSnapshots).toBe(1);
+		expect(frames.length).toBeGreaterThanOrEqual(2);
+		expect(frames.at(-1)).toBe(result.trace);
+		expect(result.trace?.status).toBe(0);
+	});
+
+	it("keeps live replay frames exact and independent across coalesced output and journal eviction", async () => {
+		const releases = ["one", "two", "three"].map(name => path.join(tempDir, name));
+		const first = `printf first; ${awaitRelease(releases[0]!)}; printf second; ${awaitRelease(releases[1]!)}`;
+		const next = `printf third; ${awaitRelease(releases[2]!)}`;
+		const frames: { trace: ShellTrace; full: string | undefined }[] = [];
+		const result = await run(
+			`for i in $(seq 1 3400); do echo "$i"; done; /bin/sh -c ${shellQuote(first)}; /bin/sh -c ${shellQuote(next)}`,
+			{
+				minimize: false,
+				onTrace: trace => {
+					const tail = trace.history?.at(-1);
+					if (tail?.kind !== "Output" || tail.text !== ["first", "firstsecond", "third"][frames.length]) return;
+					// The shell is blocked on this release, so the full model is at the same revision.
+					const full = attachedShellVisualization(trace)?.snapshot();
+					fs.writeFileSync(releases[frames.length]!, "");
+					frames.push({ trace, full });
+				},
+			},
+		);
+		expect(result.exitCode).toBe(0);
+		expect(result.trace?.historyTruncated).toBe(true);
+		expect(frames).toHaveLength(3);
+		for (const { trace, full } of frames) {
+			expect(JSON.parse(JSON.stringify(trace))).toEqual(JSON.parse(full!));
+		}
 	});
 
 	it("keeps tracing and restores a run whose values are not UTF-8", async () => {

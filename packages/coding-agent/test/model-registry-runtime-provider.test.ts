@@ -13,6 +13,7 @@ import {
 } from "@oh-my-pi/pi-ai";
 import { getOAuthProviders, unregisterOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
 import {
+	allowUnrestrictedChatProvidersForTest,
 	ModelRegistry,
 	type ProviderConfigInput,
 	enforceChatProviderRestrictionForTest,
@@ -55,6 +56,7 @@ describe("ModelRegistry runtime provider registration", () => {
 	});
 
 	afterEach(() => {
+		enforceChatProviderRestrictionForTest();
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		clearCustomApis();
@@ -198,6 +200,9 @@ describe("ModelRegistry runtime provider registration", () => {
 		// `getAvailable("all")` through `roleCandidatePool` — can never resolve to it.
 		expect(registry.getAvailable("all").some(isGatewayChat)).toBe(false);
 		expect(registry.getAvailable("chat").some(isGatewayChat)).toBe(false);
+		// An explicit provider scope and saved selector retain the runtime opt-in.
+		expect(registry.getAvailableForProviders(new Set(["my-gateway"])).some(isGatewayChat)).toBe(true);
+		expect(registry.findSelectable("my-gateway", "gpt-5-runtime")).toBeDefined();
 	});
 
 	test("runtime models, their fields, API keys and custom APIs survive offline and online refresh", async () => {
@@ -589,6 +594,8 @@ describe("ModelRegistry runtime provider registration", () => {
 	});
 
 	test("refreshProvider aborts and retries inherited shared-catalog fetches", async () => {
+		// This timing case exercises upstream's inherited manager, not fork provider policy.
+		allowUnrestrictedChatProvidersForTest();
 		vi.useFakeTimers();
 		// Pin the keyless premise: a host ANTHROPIC_API_KEY adds an endpoint fetch whose deadline timer
 		// arms after the last advanceTimersByTime, hanging the refresh.

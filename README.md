@@ -44,7 +44,7 @@ The most capable agent surface that ships. Continuously tuned by real-world use 
 curl -fsSL https://raw.githubusercontent.com/Zanooda/storoslop/main/scripts/install.sh | sh
 ```
 
-The install scripts download the prebuilt binary for your platform from the fork's GitHub Releases (`https://github.com/Zanooda/storoslop/releases`) and verify its SHA-256 before installing it. Pin a release with the fork's installer `--ref v<version>` (PowerShell: `-Ref v<version>`). Pass `--source` (`-Source` on Windows) to build from a checkout instead — that requires bun ≥ 1.4.4 and git.
+The install scripts download the prebuilt binary for your platform from the fork's GitHub Releases (`https://github.com/Zanooda/storoslop/releases`) and verify its SHA-256 before installing it. Pin a release with the fork's installer `--ref v<version>` (PowerShell: `-Ref v<version>`). Pass `--source` (`-Source` on Windows) to build from a checkout instead — that requires bun ≥ 1.4.5 and git.
 
 > **Alpine / musl:** the prebuilt musl binary links `libstdc++`/`libgcc` dynamically, which stock Alpine does not ship. Install them first: `apk add libstdc++ libgcc`.
 
@@ -96,7 +96,7 @@ irm https://raw.githubusercontent.com/Zanooda/storoslop/main/scripts/install.ps1
 mise use -g github:Zanooda/storoslop
 ```
 
-macOS · Linux · Windows · source builds require bun ≥ 1.4.4
+macOS · Linux · Windows · source builds require bun ≥ 1.4.5
 
 ### Uninstall
 
@@ -596,7 +596,7 @@ storoslop picks up project-level context, skills, commands, and MCP servers from
 
 ### Extensibility
 
-Ask storoslop to write the piece you're missing, then `/reload-plugins`. Keep it local, ship it in a `marketplace`, or publish it to npm.
+Ask storoslop to write the piece you're missing, then `/reload`. Keep it local, ship it in a `marketplace`, or publish it to npm.
 
 ## Philosophy
 
@@ -607,15 +607,16 @@ Key ideas:
 - Keep interactive terminal-first UX for real coding work
 - Include practical built-ins (tools, sessions, branching, subagents, extensibility)
 - Make advanced behavior configurable rather than hidden
+
 ### Upstream baseline & reconciliation
 
-Beyond its [Pi](https://github.com/badlogic/pi-mono) lineage, storoslop actively tracks the [oh-my-pi](https://github.com/can1357/oh-my-pi) upstream (`can1357/oh-my-pi`). Latest integrated baseline: **upstream `main` `91bfdd798e`**, merged 2026-12-14; the fork itself targets `1.4.0`. The fork diverges deliberately, so each integration reconciles the overlapping files rather than blindly accepting upstream:
+Beyond its [Pi](https://github.com/badlogic/pi-mono) lineage, storoslop actively tracks the [oh-my-pi](https://github.com/can1357/oh-my-pi) upstream (`can1357/oh-my-pi`). Latest integrated baseline: **upstream `main` `5ce928e046`**, merged 2026-12-18; the fork itself targets `1.6.4`. The fork diverges deliberately, so each integration reconciles the overlapping files rather than blindly accepting upstream:
 
 **Keep-fork** (preserved where the fork intentionally diverges):
 
 - storoslop rebrand and hosted capture assets
-- `1.3.x` → `1.4.0` version lineage across the `Cargo.toml` workspace version and the workspace `packages/*/package.json` versions (the root `package.json` carries no version field; non-lineage packages `browser-relay`, `collab-web`, `metaharness`, `typescript-edit-benchmark` carry their own)
-- `bun@1.4.4` + `@types/bun` pin (the merged upstream deleted its pre-1.4 runtime shims — cowork abort settling and YAML stringify stability — so 1.3.x is no longer supported)
+- `1.6.4` version lineage across the `Cargo.toml` workspace version and the workspace `packages/*/package.json` versions (the root `package.json` carries no version field; non-lineage packages `browser-relay`, `collab-web`, `metaharness`, `typescript-edit-benchmark` carry their own)
+- `bun@1.4.5` + `@types/bun` pin (the delta tunnel requires raw-dictionary zstd support, and the merged upstream deleted its pre-1.4 runtime shims for cowork abort settling and YAML stringify stability, so 1.3.x is no longer supported)
 - ghostty-web TUI engine
 - single-provider model registry with bundled storoslop models merged at read time
 - GitHub-release update flow (binary-only installer; no npm / canary / `updateViaManager`)
@@ -673,6 +674,10 @@ Beyond its [Pi](https://github.com/badlogic/pi-mono) lineage, storoslop actively
 - browser tabs belong to the agent that opened them rather than its conversation id, so a subagent's `browser.close({ all: true })` no longer closes its parent's tabs and tabs survive `/new`, `/resume`, fork, and branch
 - `models.yml` `tokenizer:` override (`tokenizer: cl100k`) on a custom model or an override entry
 - Linux `agent.db` corruption fix: grep, `read`, the bash tool, extensions and eval reading the database while this process holds it open no longer wipe stored logins, and `write`/`tts` now refuse to overwrite a database this process has open
+- Stencil Cloud pass provider, delta tunnel, plan speed controls and banked resets; Parallel web search can route through Stencil Cloud
+- Computer-use agent cursor, live drawing and scoped observation helpers, stricter local control confirmation, and Windows takeover interruption
+- `/reload` prompt/context rereads and `/btw` follow-ups and steering
+- Session leases that survive daemon disconnects and restarts; metaharness host-environment isolation and verifier-log containment
 
 ### Project inputs and trust
 

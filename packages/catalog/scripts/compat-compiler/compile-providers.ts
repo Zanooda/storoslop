@@ -108,6 +108,7 @@ export const PROVIDER_CATALOG_NODES: ReadonlySet<string> = new Set([
 	"allow-unauthenticated",
 	"automatic-default",
 	"dynamic-models-authoritative",
+	"model-cache-scope",
 	"skip-cross-provider-reference-fills",
 	"keep-bundled-names",
 	"use-model-names-in-picker",
@@ -431,6 +432,15 @@ function parseProvider(node: KdlNodeView): ParsedProvider | undefined {
 				if (provider.dynamicModelsAuthoritative !== undefined) malformed(child);
 				provider.dynamicModelsAuthoritative = singleBoolean(child);
 				break;
+			case "model-cache-scope": {
+				if (provider.modelCacheScope !== undefined) malformed(child);
+				validateProps(child, []);
+				if (child.children) malformed(child);
+				const scope = requiredName(child);
+				if (scope !== "deployment-credential") malformed(child);
+				provider.modelCacheScope = scope;
+				break;
+			}
 			case "skip-cross-provider-reference-fills":
 				if (provider.skipCrossProviderReferenceFills !== undefined) malformed(child);
 				provider.skipCrossProviderReferenceFills = singleBoolean(child);

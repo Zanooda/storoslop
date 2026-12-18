@@ -4,15 +4,20 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+	appendLedger,
+	configureAgyConversationSweep,
 	conversationStorePath,
 	forkConversation,
 	readConversationCheckpoint,
+	readLedger,
+	sweepConversations,
 } from "../src/providers/antigravity-cli/conversation-store";
 
 const digest = "a".repeat(64);
 const dirs: string[] = [];
 
 afterEach(() => {
+	configureAgyConversationSweep(false);
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -60,7 +65,7 @@ describe("agy conversation store after agy exits", () => {
 		const checkpoint = readConversationCheckpoint(state.dir, state.id, digest);
 		exitAgy(state);
 
-		const forkId = forkConversation(state.dir, state.id, checkpoint, digest);
+		const forkId = forkConversation(state.dir, state.id, state.dir, { checkpoint, digest });
 
 		const fork = new Database(conversationStorePath(state.dir, forkId), { readonly: true });
 		try {
@@ -71,6 +76,79 @@ describe("agy conversation store after agy exits", () => {
 			expect(fork.query("SELECT cascade_id FROM trajectory_meta").get()).toEqual({ cascade_id: forkId });
 		} finally {
 			fork.close();
+		}
+	});
+});
+
+describe("agy conversation ledger", () => {
+	const entry = (digest: string) => ({ digest, role: "user" as const });
+
+	it("keeps reading records appended after a torn one", () => {
+		const state = liveStore();
+		exitAgy(state);
+		appendLedger(state.dir, state.id, { entries: [entry("a")] }, 0);
+		// An append interrupted mid-write, then a full re-record after it.
+		fs.appendFileSync(`${state.file}.ledger`, '{"at":1,"entries":[{"digest":"x"');
+		appendLedger(state.dir, state.id, { entries: [entry("a"), entry("b")] }, 0);
+		appendLedger(
+			state.dir,
+			state.id,
+			{ entries: [entry("a"), entry("b"), entry("c")], pendingToolCallId: "call" },
+			2,
+		);
+
+		expect(readLedger(state.dir, state.id)).toEqual({
+			entries: [entry("a"), entry("b"), entry("c")],
+			pendingToolCallId: "call",
+		});
+	});
+});
+
+describe("agy conversation sweep", () => {
+	const DAY_MS = 24 * 60 * 60 * 1000;
+
+	function store(geminiDir: string, ageMs: number, now: number): string {
+		const id = crypto.randomUUID();
+		const file = conversationStorePath(geminiDir, id);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		new Database(file).close();
+		fs.writeFileSync(`${file}.ledger`, "");
+		const time = new Date(now - ageMs);
+		fs.utimesSync(file, time, time);
+		fs.utimesSync(`${file}.ledger`, time, time);
+		return file;
+	}
+
+	it("keeps conversations idle for 14 days by default", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sweep-"));
+		dirs.push(root);
+		const now = Date.now();
+		const idle = store(path.join(root, "a"), 15 * DAY_MS, now);
+
+		await sweepConversations(root, now);
+		expect(fs.existsSync(idle)).toBe(true);
+		expect(fs.existsSync(`${idle}.ledger`)).toBe(true);
+	});
+
+	it("deletes conversations idle for 14 days only when explicitly enabled", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sweep-"));
+		dirs.push(root);
+		const now = Date.now();
+		const idle = store(path.join(root, "a"), 15 * DAY_MS, now);
+		const recent = store(path.join(root, "b"), 13.5 * DAY_MS, now);
+
+		configureAgyConversationSweep(true);
+		try {
+			await sweepConversations(root, now);
+			expect(fs.existsSync(idle)).toBe(false);
+			expect(fs.existsSync(`${idle}.ledger`)).toBe(false);
+			expect(fs.existsSync(recent)).toBe(true);
+
+			// Idle past 14 days by now, but the day since the last sweep has not passed.
+			await sweepConversations(root, now + 0.75 * DAY_MS);
+			expect(fs.existsSync(recent)).toBe(true);
+		} finally {
+			configureAgyConversationSweep(false);
 		}
 	});
 });

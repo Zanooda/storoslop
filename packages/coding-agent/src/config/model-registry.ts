@@ -42,6 +42,8 @@ import {
 	reviewedCollapseTable,
 } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
+import { providerBaseUrlEnv, providerEntries } from "@oh-my-pi/pi-catalog/compat/providers";
+import { resolveCatalogAxis } from "@oh-my-pi/pi-catalog/compat/resolve";
 import {
 	clampCodexContextWindow,
 	clampsContextOverride,
@@ -81,6 +83,7 @@ import {
 } from "@oh-my-pi/pi-catalog/models";
 import {
 	isCredentialScopedModelCacheProvider,
+	isDeploymentCredentialModelCacheProvider,
 	kiroModelManagerOptions,
 	MODELS_DEV_CATALOG_PROVIDER_IDS,
 	modelsDevCatalogFallback,
@@ -490,6 +493,26 @@ function getDisabledProviderIdsFromSettings(settingsInstance?: Settings): Set<st
 	}
 }
 
+function normalizeProviderName(provider: string): string {
+	return provider.trim().toLowerCase();
+}
+
+function findProviderName(names: Iterable<string>, provider: string): string | undefined {
+	for (const name of names) if (name === provider) return name;
+	const normalized = normalizeProviderName(provider);
+	for (const name of names) if (normalizeProviderName(name) === normalized) return name;
+	return undefined;
+}
+
+function getProviderValue<T>(providers: ReadonlyMap<string, T>, provider: string): T | undefined {
+	const name = findProviderName(providers.keys(), provider);
+	return name === undefined ? undefined : providers.get(name);
+}
+
+function runtimeChatModelKey(model: Pick<Model<Api>, "provider" | "id">): string {
+	return `${normalizeProviderName(model.provider)}\u0000${model.id.trim().toLowerCase()}`;
+}
+
 /**
  * Whether extended context windows are enabled: advertised maximum windows
  * plus premium long-context tiers. Matches the schema default (`false`) when
@@ -687,6 +710,7 @@ export class ModelRegistry {
 	// re-materializes refreshed headers, not just the apiKey (#9760).
 	#commandConfigsByProvider: Map<string, Set<string>> = new Map();
 	#keylessProviders: Set<string> = new Set();
+	#configuredProviders: Set<string> = new Set();
 	#discoverableProviders: DiscoveryProviderConfig[] = [];
 	/** models.yml providers whose endpoint type may be fingerprinted, keyed by provider; rebuilt per load. */
 	#configEndpointProbes: Map<string, EndpointProbeTarget> = new Map();
@@ -787,6 +811,10 @@ export class ModelRegistry {
 	#runtimeDiscoveries = new Map<string, NonNullable<ProviderConfigInput["discoverModels"]>>();
 	#runtimeProvidersBySource: Map<string, Set<string>> = new Map();
 	#runtimeProviderSourceByName: Map<string, string> = new Map();
+	// Every explicit runtime registration, including calls without a sourceId.
+	#runtimeProviderNames: Set<string> = new Set();
+	// Extension-owned chat rows, keyed independently of the provider's configured rows.
+	#runtimeChatModelKeys: Set<string> = new Set();
 	// Runtime model managers registered by extensions via fetchDynamicModels.
 	// Keyed by provider name; use the same SQLite cache path as builtins.
 	#runtimeModelManagers: Map<string, { options: ModelManagerOptions<Api>; sourceId: string }> = new Map();
@@ -1429,8 +1457,9 @@ export class ModelRegistry {
 			if (
 				disabledProviders.has(providerId) ||
 				configuredDiscoveryProviders.has(providerId) ||
-				(this.#runtimeProviderOverrides.get(providerId)?.transport ??
-					this.#providerOverrides.get(providerId)?.transport) === "pi-native"
+				!this.#isForkDiscoveryProvider(providerId) ||
+				(!isDeploymentCredentialModelCacheProvider(providerId) &&
+					this.#providerOverride(providerId)?.transport === "pi-native")
 			) {
 				launch?.hits.delete(providerId);
 				continue;
@@ -1657,6 +1686,7 @@ export class ModelRegistry {
 		options?: ModelRegistryRefreshOptions,
 	): Promise<void> {
 		if (this.#owner) return this.#owner.refreshProvider(providerId, strategy, options);
+		providerId = this.#canonicalProviderName(providerId);
 		// Hover / auto-refresh uses `"online"` for a live catalog. Only F5 (and
 		// other explicit callers) pass refreshCommandCredentials to re-mint
 		// `!command` keys and headers for this provider.
@@ -2031,8 +2061,24 @@ export class ModelRegistry {
 		} = logger.time("modelRegistry:loadCustomModels", () => this.#loadCustomModels());
 		this.#configError = configError;
 		this.#keylessProviders = keylessProviders;
+		this.#configuredProviders = configuredProviders;
 		this.#discoverableProviders = discoverableProviders;
 		this.#customModelOverlays = customModels;
+		// Cold startup can select bundled rows before deployment discovery runs.
+		for (const provider of Object.keys(providerEntries())) {
+			if (
+				resolveCatalogAxis({ provider, api: "openai-completions", id: "" }, "baseUrlOverride") !==
+				"deployment-origin"
+			) {
+				continue;
+			}
+			const envName = providerBaseUrlEnv(provider);
+			const origin = envName ? Bun.env[envName]?.trim() : undefined;
+			const override = overrides.get(provider);
+			if (origin && !override?.baseUrl) {
+				overrides.set(provider, { ...override, baseUrl: origin, baseUrlApis: undefined });
+			}
+		}
 		this.#providerOverrides = this.#internProviderOverrides(overrides);
 		this.#modelOverrides = modelOverrides;
 
@@ -2669,12 +2715,15 @@ export class ModelRegistry {
 	 * configured (unresolved) bearer; undefined for a provider called directly.
 	 */
 	#piNativeGateway(providerId: string): { baseUrl: string; apiKey?: string } | undefined {
-		const runtime = this.#runtimeProviderOverrides.get(providerId);
-		const config = this.#providerOverrides.get(providerId);
+		const runtime = getProviderValue(this.#runtimeProviderOverrides, providerId);
+		const config = getProviderValue(this.#providerOverrides, providerId);
 		if ((runtime?.transport ?? config?.transport) !== "pi-native") return undefined;
 		const baseUrl = runtime?.baseUrl ?? config?.baseUrl;
 		return baseUrl
-			? { baseUrl, apiKey: this.#runtimeProviderApiKeys.get(providerId)?.keyConfig ?? config?.apiKey }
+			? {
+					baseUrl,
+					apiKey: getProviderValue(this.#runtimeProviderApiKeys, providerId)?.keyConfig ?? config?.apiKey,
+				}
 			: undefined;
 	}
 
@@ -4069,8 +4118,25 @@ export class ModelRegistry {
 			configuredDiscoveryProviders,
 			credentialScoped,
 		);
+		const replaceRuntimeProviders = new Set<string>();
+		// With the last deployment credential gone, no manager can return a
+		// replacement roster. Drop the old workspace's layer instead of retaining it.
+		const managedProviderIds = new Set(managerOptions.map(options => options.providerId));
+		for (const providerId of STARTUP_MODEL_CACHE_PROVIDER_IDS) {
+			if (
+				!isDeploymentCredentialModelCacheProvider(providerId) ||
+				(providerFilter && findProviderName(providerFilter, providerId) === undefined) ||
+				findProviderName(configuredDiscoveryProviders, providerId) !== undefined ||
+				!this.#providerDiscoveryStates.has(providerId) ||
+				managedProviderIds.has(providerId)
+			) {
+				continue;
+			}
+			this.#providerDiscoveryStates.delete(providerId);
+			replaceRuntimeProviders.add(providerId);
+		}
 		if (managerOptions.length === 0) {
-			return { models: [], authoritativeProviders: new Set(), replaceRuntimeProviders: new Set() };
+			return { models: [], authoritativeProviders: new Set(), replaceRuntimeProviders };
 		}
 		const writesBefore = getModelCacheWriteStats();
 		// A provider with multiple managers (e.g. special discovery plus an
@@ -4127,7 +4193,6 @@ export class ModelRegistry {
 			});
 		}
 		const authoritativeProviders = new Set<string>();
-		const replaceRuntimeProviders = new Set<string>();
 		const models: Model<Api>[] = [];
 		for (const discovery of discoveries) {
 			models.push(...discovery.models);
@@ -4304,15 +4369,17 @@ export class ModelRegistry {
 			},
 		];
 		const disabledProviders = getDisabledProviderIdsFromSettings(this.#settings);
+		const matchesProvider = (providerId: string) =>
+			!providerFilter || findProviderName(providerFilter, providerId) !== undefined;
 		// A pi-native override routes the provider through a gateway, which is not
 		// the provider's listing API. Descriptors that ignore the override's base
 		// URL would also send the gateway key to the provider itself.
 		const discoverable = (providerId: string): boolean =>
 			!disabledProviders.has(providerId) &&
-			(this.#runtimeProviderOverrides.get(providerId)?.transport ??
-				this.#providerOverrides.get(providerId)?.transport) !== "pi-native" &&
+			this.#isForkDiscoveryProvider(providerId) &&
+			this.#providerOverride(providerId)?.transport !== "pi-native" &&
 			!configuredDiscoveryProviders.has(providerId) &&
-			(providerFilter?.has(providerId) ?? true);
+			matchesProvider(providerId);
 		const standardProviderDescriptors = PROVIDER_DESCRIPTORS.filter(
 			descriptor => discoverable(descriptor.providerId) && !this.#runtimeModelManagers.has(descriptor.providerId),
 		);
@@ -4364,18 +4431,28 @@ export class ModelRegistry {
 		// routes, including models it discovered that this install does not bundle.
 		for (const providerId of new Set([...this.#providerOverrides.keys(), ...this.#runtimeProviderOverrides.keys()])) {
 			const gateway = this.#piNativeGateway(providerId);
-			if (!gateway || disabledProviders.has(providerId) || configuredDiscoveryProviders.has(providerId)) continue;
-			if ((providerFilter && !providerFilter.has(providerId)) || this.#runtimeModelManagers.has(providerId))
+			if (
+				!gateway ||
+				disabledProviders.has(providerId) ||
+				!this.#isForkDiscoveryProvider(providerId) ||
+				configuredDiscoveryProviders.has(providerId)
+			)
 				continue;
-			const cacheProviderId = resolvePiNativeModelCacheProviderId(providerId, gateway);
-			// The same bearer the provider's pi-native streams carry.
-			const apiKey = await this.#resolveBuiltInDiscoveryApiKey(providerId, strategy, cacheProviderId, true);
+			if (!matchesProvider(providerId) || this.#runtimeModelManagers.has(providerId)) continue;
+			const configuredScope = isDeploymentCredentialModelCacheProvider(providerId)
+				? undefined
+				: resolvePiNativeModelCacheProviderId(providerId, gateway);
+			// Deployment-credential rosters include workspace entitlements. Resolve the
+			// bearer before naming their cache, just like direct pass discovery.
+			const apiKey = await this.#resolveBuiltInDiscoveryApiKey(providerId, strategy, configuredScope, true);
 			options.push(
 				piNativeModelManagerOptions({
 					providerId,
 					baseUrl: gateway.baseUrl,
 					apiKey: isAuthenticated(apiKey) ? apiKey : undefined,
-					cacheProviderId,
+					cacheProviderId:
+						configuredScope ??
+						resolvePiNativeModelCacheProviderId(providerId, { baseUrl: gateway.baseUrl, apiKey }),
 					fetch: this.#fetch,
 				}),
 			);
@@ -4403,6 +4480,8 @@ export class ModelRegistry {
 		// Append runtime model managers registered by extensions via fetchDynamicModels.
 		for (const { options: managerOpts } of this.#runtimeModelManagers.values()) {
 			if (
+				!disabledProviders.has(managerOpts.providerId) &&
+				this.#isForkDiscoveryProvider(managerOpts.providerId) &&
 				!configuredDiscoveryProviders.has(managerOpts.providerId) &&
 				(!providerFilter || providerFilter.has(managerOpts.providerId))
 			) {
@@ -4613,7 +4692,7 @@ export class ModelRegistry {
 					override.apiKey,
 				)
 			: entry.resolveHeaders;
-		entry.baseUrl = resolveProviderBaseUrl(entry.api, entry.baseUrl, override);
+		entry.baseUrl = resolveProviderBaseUrl(entry, entry.baseUrl, override);
 		entry.headers = changesHeaders || entry.resolveHeaders ? undefined : entry.headers;
 		entry.resolveHeaders = resolveHeaders;
 		if (override.transport !== undefined) entry.transport = override.transport;
@@ -5149,15 +5228,17 @@ export class ModelRegistry {
 	 * full bundled catalog (thousands of models, ~50 providers).
 	 */
 	#createProviderAvailabilityCheck(): (provider: string) => boolean {
-		const disabledProviders = getDisabledProviderIdsFromSettings(this.#settings);
+		const disabledProviders = new Set(
+			[...getDisabledProviderIdsFromSettings(this.#settings)].map(normalizeProviderName),
+		);
 		const byProvider = new Map<string, boolean>();
 		return provider => {
-			// Fork: the storoslop provider is available when it has a configured
-			// API key (from `storoslop setup` -> models.yml). Its key is not an
-			// OAuth credential, so it must count without authStorage/haskeyless.
-			if (provider === "storoslop" && this.#customProviderApiKeys.has("storoslop")) return true;
-			let available = byProvider.get(provider);
+			const normalized = normalizeProviderName(provider);
+			// Disabled state wins over every configured-key and keyless shortcut.
+			if (disabledProviders.has(normalized)) return false;
+			let available = byProvider.get(normalized);
 			if (available === undefined) {
+				const canonical = this.#canonicalProviderName(provider);
 				// A provider whose only credential is a keyless-fallback marker
 				// (empty paste at an optional-key login, e.g. `vllm-local`) is
 				// configured-but-keyless: `hasAuth` no longer counts it, but its
@@ -5165,20 +5246,43 @@ export class ModelRegistry {
 				// (issue #12281). Implicit local providers are already covered
 				// by `#keylessProviders`.
 				available =
-					!disabledProviders.has(provider) &&
-					(this.#keylessProviders.has(provider) ||
-						this.authStorage.keys.source(provider) !== undefined ||
-						this.authStorage.keys.keyless(provider));
-				byProvider.set(provider, available);
+					findProviderName(this.#keylessProviders, provider) !== undefined ||
+					(normalized === "storoslop" && getProviderValue(this.#customProviderApiKeys, provider) !== undefined) ||
+					this.authStorage.keys.source(canonical) !== undefined ||
+					this.authStorage.keys.keyless(canonical);
+				byProvider.set(normalized, available);
 			}
 			return available ?? false;
 		};
 	}
 
-	/**
-	 * Get authenticated models for an explicit provider set
-			return available ?? false;
-		};
+	#canonicalProviderName(provider: string): string {
+		return (
+			findProviderName(this.#configuredProviders, provider) ??
+			findProviderName(this.#runtimeProviderNames, provider) ??
+			findProviderName(this.#knownStaticProviders(), provider) ??
+			provider
+		);
+	}
+
+	#providerOverride(provider: string): ProviderOverride | undefined {
+		return (
+			getProviderValue(this.#runtimeProviderOverrides, provider) ??
+			getProviderValue(this.#providerOverrides, provider)
+		);
+	}
+
+	#replaceRuntimeChatRows(
+		provider: string,
+		rows: readonly (Pick<Model<Api>, "provider" | "id" | "api"> & Partial<Pick<Model<Api>, "kind">>)[],
+	): void {
+		const prefix = `${normalizeProviderName(provider)}\u0000`;
+		for (const key of this.#runtimeChatModelKeys) {
+			if (key.startsWith(prefix)) this.#runtimeChatModelKeys.delete(key);
+		}
+		for (const row of rows) {
+			if (modelKind(row) === "chat") this.#runtimeChatModelKeys.add(runtimeChatModelKey(row));
+		}
 	}
 
 	/**
@@ -5432,8 +5536,10 @@ export class ModelRegistry {
 	 * pass `"all"` when the caller is intentionally selecting across kinds.
 	 */
 	getAvailableForProviders(providers: ReadonlySet<string>, kind: ModelKind | "all" = "chat"): Model<Api>[] {
-		const requested = new Set([...providers].map(provider => provider.trim().toLowerCase()).filter(Boolean));
+		const requested = new Set([...providers].map(provider => normalizeProviderName(provider)).filter(Boolean));
 		const isProviderAvailable = this.#createProviderAvailabilityCheck();
+		const eligible = (model: Model<Api>) =>
+			(kind === "all" || modelKind(model) === kind) && this.isModelSelectable(model);
 		const full = this.#fullSnapshotForRead();
 		if (full) {
 			// Both provider checks once per provider, not per model.
@@ -5441,15 +5547,15 @@ export class ModelRegistry {
 			return full.filter(model => {
 				let keep = listed.get(model.provider);
 				if (keep === undefined) {
-					keep = requested.has(model.provider.toLowerCase()) && isProviderAvailable(model.provider);
+					keep = requested.has(normalizeProviderName(model.provider)) && isProviderAvailable(model.provider);
 					listed.set(model.provider, keep);
 				}
-				return keep && (kind === "all" || modelKind(model) === kind);
+				return keep && eligible(model);
 			});
 		}
 		const availableProviders = new Set(
 			this.#knownStaticProviders().filter(
-				provider => requested.has(provider.toLowerCase()) && isProviderAvailable(provider),
+				provider => requested.has(normalizeProviderName(provider)) && isProviderAvailable(provider),
 			),
 		);
 		// Reuse the same provider snapshot as find()/getProviderModels(). The
@@ -5460,10 +5566,10 @@ export class ModelRegistry {
 		if (availableProviders.size <= 1 && !this.#modelModifierCanApply()) {
 			if (!availableProviders.size) return [];
 			const models = this.#modelsForProviderLookup(availableProviders.values().next().value!);
-			return kind === "all" ? models.slice() : models.filter(model => modelKind(model) === kind);
+			return models.filter(eligible);
 		}
 		const models = this.#composeStaticModels(availableProviders);
-		return kind === "all" ? models : models.filter(model => modelKind(model) === kind);
+		return models.filter(eligible);
 	}
 
 	/**
@@ -5499,7 +5605,9 @@ export class ModelRegistry {
 		// the gate is applied by narrowing the provider set rather than re-implementing
 		// the enumeration here.
 		const forkChatProviders = new Set(
-			this.#knownStaticProviders().filter(provider => this.#isForkChatProvider(provider)),
+			this.#knownStaticProviders()
+				.filter(provider => this.#isForkChatProvider(provider))
+				.map(provider => normalizeProviderName(provider)),
 		);
 		if (kind === "chat") return this.getAvailableForProviders(forkChatProviders, "chat");
 		// Runner kinds are not part of the single-provider decision: tiny title,
@@ -5513,26 +5621,56 @@ export class ModelRegistry {
 		return kind === "all" ? gated : gated.filter(model => modelKind(model) === kind);
 	}
 
-	/** Whether a provider may supply CHAT models in the fork's single-provider registry. */
+	/**
+	 * Whether discovery can return a model kind the fork permits. Explicit config
+	 * and runtime registrations opt in; other built-ins must be runner-only. A
+	 * mixed chat/runner catalog keeps its static runners without justifying a
+	 * chat roster request or its credential resolution.
+	 */
+	#isForkDiscoveryProvider(providerId: string): boolean {
+		const provider = normalizeProviderName(providerId);
+		if (this.#isProviderDisabled(provider)) return false;
+		if (!chatProviderPolicyIsRestricted()) return true;
+		if (findProviderName(this.#runtimeProviderNames, provider)) return true;
+		if (provider === "storoslop" || findProviderName(this.#configuredProviders, provider)) return true;
+		const models = getBundledModelSlice(provider);
+		return models.length > 0 && models.every(model => modelKind(model) !== "chat");
+	}
+
+	/** Whether an explicit provider-scoped selection may supply chat models. */
+	#isExplicitChatProvider(provider: string): boolean {
+		const normalized = normalizeProviderName(provider);
+		if (this.#isProviderDisabled(normalized)) return false;
+		if (!chatProviderPolicyIsRestricted()) return true;
+		return (
+			findProviderName(this.#configuredProviders, normalized) !== undefined ||
+			findProviderName(this.#runtimeProviderNames, normalized) !== undefined
+		);
+	}
+
+	/** Whether a provider may supply CHAT models to the automatic fork pool. */
 	#isForkChatProvider(provider: string): boolean {
-		const p = provider.trim().toLowerCase();
-		if (getDisabledProviderIdsFromSettings(this.#settings).has(p)) return false;
-		// Tests exercise upstream behaviour unless a policy test forced the restriction.
-		// The implicit local engines stay excluded even then: the fork never registers
-		// them, and admitting them would let role resolution pick a server the machine
-		// does not run.
-		if (!chatProviderPolicyIsRestricted()) {
-			return p === "web" || this.#createProviderAvailabilityCheck()(p) || this.#customProviderApiKeys.has(p);
+		const normalized = normalizeProviderName(provider);
+		if (this.#isProviderDisabled(normalized)) return false;
+		if (!chatProviderPolicyIsRestricted()) return true;
+		return findProviderName(this.#configuredProviders, normalized) !== undefined;
+	}
+
+	/** Whether a model may be selected or receive request credentials. */
+	isModelSelectable(model: Model<Api>): boolean {
+		if (this.#isProviderDisabled(model.provider)) return false;
+		if (!chatProviderPolicyIsRestricted()) return true;
+		// The storoslop and web exceptions have configured/synthetic provenance.
+		// Check row ownership before runner-kind exceptions because provider policy
+		// can reclassify an extension's chat row as a runner.
+		const provider = normalizeProviderName(model.provider);
+		if (
+			(provider === "storoslop" || provider === "web") &&
+			this.#runtimeChatModelKeys.has(runtimeChatModelKey(model))
+		) {
+			return false;
 		}
-		// The synthetic `web` provider backs the `web` role, never chat.
-		if (p === "web") return true;
-		const isProviderAvailable = this.#createProviderAvailabilityCheck();
-		if (this.#customModelOverlays.some(overlay => overlay.provider === p)) {
-			return isProviderAvailable(p) || this.#customProviderApiKeys.has(p);
-		}
-		// `storoslop` is ready when it has a configured API key (from `storoslop
-		// setup` -> models.yml), which is not an OAuth credential.
-		return p === "storoslop" && (isProviderAvailable(p) || this.#customProviderApiKeys.has("storoslop"));
+		return modelKind(model) !== "chat" || this.#isExplicitChatProvider(model.provider);
 	}
 
 	/**
@@ -5557,12 +5695,13 @@ export class ModelRegistry {
 	 * ignores that alias so SuperGrok is not auto-selected from a paid key.
 	 */
 	hasConfiguredAuth(model: Model<Api>): boolean {
-		const keyConfig = this.#customProviderApiKeys.get(model.provider);
+		const provider = this.#canonicalProviderName(model.provider);
+		const keyConfig = getProviderValue(this.#customProviderApiKeys, provider);
 		return (
 			keyConfig !== undefined ||
-			this.#keylessProviders.has(model.provider) ||
-			this.authStorage.keys.source(model.provider, { env: "aliases" }) !== undefined ||
-			this.authStorage.keys.keyless(model.provider)
+			findProviderName(this.#keylessProviders, provider) !== undefined ||
+			this.authStorage.keys.source(provider, { env: "aliases" }) !== undefined ||
+			this.authStorage.keys.keyless(provider)
 		);
 	}
 
@@ -5671,19 +5810,27 @@ export class ModelRegistry {
 	}
 
 	/**
-	 * Find a model by provider and ID. A provider disabled in settings has no
-	 * models to find: every caller that falls back to a literal lookup when
-	 * availability-filtered resolution misses (retry fallback candidates,
-	 * advisors, restored and CLI models) would otherwise reach it anyway.
+	 * Find a catalog row by provider and ID, ignoring chat-pool provenance and
+	 * credentials. Selection and request paths must also check isModelSelectable().
 	 */
 	find(provider: string, modelId: string): Model<Api> | undefined {
 		if (this.#isProviderDisabled(provider)) return undefined;
 		return resolveProviderModelReference(provider, modelId, this.#modelsForProviderLookup(provider));
 	}
 
+	/** Find a model only when selection policy and provider state admit it. */
+	findSelectable(provider: string, modelId: string): Model<Api> | undefined {
+		const model = this.find(provider, modelId);
+		return model && this.isModelSelectable(model) ? model : undefined;
+	}
+
 	/** Whether settings disable `provider` (`disabledProviders`). */
 	#isProviderDisabled(provider: string): boolean {
-		return getDisabledProviderIdsFromSettings(this.#settings).has(provider);
+		const normalized = normalizeProviderName(provider);
+		for (const disabled of getDisabledProviderIdsFromSettings(this.#settings)) {
+			if (normalizeProviderName(disabled) === normalized) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -5746,8 +5893,10 @@ export class ModelRegistry {
 	}
 
 	#isKeylessProvider(provider: string): boolean {
+		provider = this.#canonicalProviderName(provider);
 		return (
-			(this.#keylessProviders.has(provider) || this.authStorage.keys.keyless(provider)) &&
+			(findProviderName(this.#keylessProviders, provider) !== undefined ||
+				this.authStorage.keys.keyless(provider)) &&
 			this.authStorage.keys.source(provider) === undefined
 		);
 	}
@@ -5758,13 +5907,13 @@ export class ModelRegistry {
 		sessionId?: string,
 		options?: { signal?: AbortSignal },
 	): Promise<string | undefined> {
-		// A disabled provider gets no credential, so no request reaches it however
-		// its model was obtained.
-		if (this.#isProviderDisabled(model.provider)) return undefined;
-		if (this.#isKeylessProvider(model.provider)) {
+		// Catalog rows do not carry request authority by themselves.
+		if (!this.isModelSelectable(model)) return undefined;
+		const provider = this.#canonicalProviderName(model.provider);
+		if (this.#isKeylessProvider(provider)) {
 			return kNoAuth;
 		}
-		return this.authStorage.keys.get(model.provider, sessionId, {
+		return this.authStorage.keys.get(provider, sessionId, {
 			baseUrl: model.baseUrl,
 			modelId: model.id,
 			accountIds: model.accountAccess && Object.keys(model.accountAccess),
@@ -5821,12 +5970,16 @@ export class ModelRegistry {
 		sessionId?: string,
 		options?: AuthApiKeyOptions,
 	): Promise<ResolvedApiKey | undefined> {
+		provider = this.#canonicalProviderName(provider);
 		if (this.#isProviderDisabled(provider)) return undefined;
+		const model = options?.modelId ? this.find(provider, options.modelId) : undefined;
+		if (model ? !this.isModelSelectable(model) : chatProviderPolicyIsRestricted() && options?.modelId) {
+			return undefined;
+		}
 		if (options?.forceRefresh) this.#invalidateProviderCommandConfigs(provider);
 		if (this.#isKeylessProvider(provider)) {
 			return { apiKey: kNoAuth };
 		}
-		const model = options?.modelId ? this.find(provider, options.modelId) : undefined;
 		const accountAccess = model?.accountAccess;
 		return this.authStorage.keys.getWithCredential(provider, sessionId, {
 			baseUrl: options?.baseUrl,
@@ -5885,6 +6038,8 @@ export class ModelRegistry {
 	}
 
 	#clearRuntimeProviderState(providerName: string): void {
+		this.#runtimeProviderNames.delete(providerName);
+		this.#replaceRuntimeChatRows(providerName, []);
 		this.#runtimeProviderApiKeys.delete(providerName);
 		this.#runtimeProviderOverrides.delete(providerName);
 		this.#independentRuntimeRoutes.delete(providerName);
@@ -5964,6 +6119,7 @@ export class ModelRegistry {
 	 */
 	unregisterProvider(providerName: string): void {
 		if (this.#ignoreMirrorLocalChange("unregisterProvider")) return;
+		providerName = this.#canonicalProviderName(providerName);
 		this.#runtimeChange({ kind: "unregister", name: providerName }, () => this.#unregisterProvider(providerName));
 	}
 
@@ -6011,6 +6167,7 @@ export class ModelRegistry {
 	 */
 	registerProvider(providerName: string, config: ProviderConfigInput, sourceId?: string): void {
 		if (this.#ignoreMirrorLocalChange("registerProvider")) return;
+		providerName = this.#canonicalProviderName(providerName);
 		this.#runtimeChange({ kind: "register", name: providerName, config, sourceId }, () =>
 			this.#registerProvider(providerName, config, sourceId),
 		);
@@ -6092,6 +6249,7 @@ export class ModelRegistry {
 			this.#runtimeProvidersBySource.set(sourceId, sourceProviders);
 			this.#runtimeProviderSourceByName.set(providerName, sourceId);
 		}
+		this.#runtimeProviderNames.add(providerName);
 		if (sourceHandoff || config.rules) {
 			this.#reloadStaticModels({ force: true, preserveRuntimeDiscovery: true });
 		}
@@ -6188,6 +6346,7 @@ export class ModelRegistry {
 			// Store as runtime overlays so they survive #reloadStaticModels()
 			this.#runtimeModelOverlays = this.#runtimeModelOverlays.filter(m => m.provider !== providerName);
 			this.#runtimeModelOverlays.push(...newOverlays);
+			this.#replaceRuntimeChatRows(providerName, newOverlays);
 
 			// A modifier is explicitly a whole-catalog transform and may throw
 			// based on another provider's models. Preserve registration-time
@@ -6293,6 +6452,7 @@ export class ModelRegistry {
 						}
 						results.push(finalizeCustomModel(overlay, { useDefaults: true }));
 					}
+					this.#replaceRuntimeChatRows(providerName, results);
 					return results.map(toModelSpec);
 				},
 			};

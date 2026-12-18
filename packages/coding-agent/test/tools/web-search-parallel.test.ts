@@ -14,6 +14,8 @@ if (!model) throw new Error("Expected bundled web/parallel model");
 afterAll(() => anonymous.close());
 
 const endpoint = "https://api.parallel.ai/v1/search";
+const stencilEndpoint = "https://cloud.stencil.so/v1/search";
+const mcpEndpoint = "https://mcp.parallel.ai/mcp";
 const article = {
 	title: "Parallel result",
 	url: "https://example.com/article",
@@ -62,14 +64,18 @@ function restKey(key = "parallel-key"): AuthStorage {
 	} as unknown as AuthStorage;
 }
 
-let savedKey: string | undefined;
+/** Credentials that can affect Parallel routing: a Parallel key, or a Stencil one (env or a Tern pane's account). */
+const CREDENTIAL_ENV = ["PARALLEL_API_KEY", "STENCIL_API_KEY", "TERN_PANE", "TERN_PANE_SOCKET"];
+const savedEnv = new Map(CREDENTIAL_ENV.map(name => [name, process.env[name]]));
 beforeEach(() => {
-	savedKey = process.env.PARALLEL_API_KEY;
-	delete process.env.PARALLEL_API_KEY;
+	for (const name of CREDENTIAL_ENV) delete process.env[name];
 	setSystemTime(new Date("2026-08-10T12:00:00Z"));
 });
 afterEach(() => {
-	if (savedKey !== undefined) process.env.PARALLEL_API_KEY = savedKey;
+	for (const [name, value] of savedEnv) {
+		if (value === undefined) delete process.env[name];
+		else process.env[name] = value;
+	}
 	setSystemTime();
 });
 
@@ -144,6 +150,117 @@ describe("Parallel REST", () => {
 			provider: "parallel",
 			...error,
 		});
+	});
+});
+
+describe("Parallel through Stencil Cloud", () => {
+	/** Answers Cloud's route with `cloud` and the public MCP with the payload. */
+	function routes(cloud: () => Response) {
+		const fetch = vi.fn<FetchImpl>(async (url, init) =>
+			String(url) === stencilEndpoint
+				? cloud()
+				: rpc({ result: { structuredContent: payload } })(JSON.parse(String(init?.body))),
+		);
+		return { fetch, urls: () => fetch.mock.calls.map(([url]) => String(url)) };
+	}
+
+	it("uses the public MCP by default without requesting Stencil Cloud", async () => {
+		process.env.STENCIL_API_KEY = "stencil-token-default-off";
+		const r = routes(() => Response.json(payload));
+		expect(await searchParallel({ query: "query", fetch: r.fetch }, anonymous)).toMatchObject({
+			provider: "parallel",
+			requestId: "search-1",
+		});
+		expect(r.urls()).toEqual([mcpEndpoint]);
+	});
+
+	it("makes no request by default when keyless search is off", async () => {
+		process.env.STENCIL_API_KEY = "stencil-token-keyless-off";
+		const r = routes(() => Response.json(payload));
+		await expect(
+			searchParallel({ query: "query", fetch: r.fetch, keylessAllowed: false }, anonymous),
+		).rejects.toMatchObject({ provider: "parallel", message: expect.stringContaining("webKeyless") });
+		expect(r.urls()).toEqual([]);
+	});
+
+	it("searches on the Stencil credential only with explicit opt-in", async () => {
+		process.env.STENCIL_API_KEY = "stencil-token-ok";
+		const r = routes(() => Response.json(payload));
+		const provider = new ParallelProvider();
+		expect(provider.isKeyless(anonymous)).toBe(true);
+		expect(
+			await provider.search({
+				query: "query",
+				systemPrompt: "",
+				authStorage: anonymous,
+				model,
+				modelRegistry,
+				sessionId: "session-1",
+				fetch: r.fetch,
+				stencilCloudAllowed: true,
+			}),
+		).toEqual({
+			provider: "parallel",
+			requestId: "search-1",
+			sources: [{ ...source, ageSeconds: expect.any(Number) }],
+		});
+		const [url, init] = r.fetch.mock.calls[0]!;
+		const headers = new Headers(init?.headers);
+		expect(String(url)).toBe(stencilEndpoint);
+		expect([headers.get("authorization"), headers.get("x-session-id")]).toEqual([
+			"Bearer stencil-token-ok",
+			"session-1",
+		]);
+		expect(JSON.parse(String(init?.body))).toEqual({ ...defaults, objective: "query", search_queries: ["query"] });
+	});
+
+	it.each([
+		// No Cloud access: the credential stays off the route, so the next search goes straight to the MCP.
+		[403, "waitlisted", [stencilEndpoint, mcpEndpoint, mcpEndpoint]],
+		// A transient failure falls back once and asks Cloud again next time.
+		[503, "upstream_unavailable", [stencilEndpoint, mcpEndpoint, stencilEndpoint, mcpEndpoint]],
+	] as const)("falls back to the public MCP on Cloud %i %s after opt-in", async (status, code, urls) => {
+		process.env.STENCIL_API_KEY = `stencil-token-${status}`;
+		const r = routes(() => Response.json({ error: { type: code, message: "refused" } }, { status }));
+		for (let i = 0; i < 2; i++) {
+			expect(
+				(await searchParallel({ query: "query", fetch: r.fetch, stencilCloudAllowed: true }, anonymous)).sources,
+			).toHaveLength(1);
+		}
+		expect(r.urls()).toEqual([...urls]);
+		expect(new ParallelProvider().isKeyless(anonymous)).toBe(true);
+	});
+
+	it("does not fall back to the public MCP with keyless search off", async () => {
+		process.env.STENCIL_API_KEY = "stencil-token-broke";
+		const r = routes(() =>
+			Response.json({ error: { type: "insufficient_credits", message: "no credits" } }, { status: 402 }),
+		);
+		await expect(
+			searchParallel(
+				{ query: "query", fetch: r.fetch, keylessAllowed: false, stencilCloudAllowed: true },
+				anonymous,
+			),
+		).rejects.toMatchObject({ provider: "parallel", message: expect.stringContaining("webKeyless") });
+		expect(r.urls()).toEqual([stencilEndpoint]);
+	});
+
+	it("surfaces an invalid request instead of retrying it on the MCP", async () => {
+		process.env.STENCIL_API_KEY = "stencil-token-invalid";
+		const r = routes(() =>
+			Response.json(
+				{ error: { type: "invalid_request", message: "search_queries: Field required" } },
+				{ status: 422 },
+			),
+		);
+		await expect(
+			searchParallel({ query: "query", fetch: r.fetch, stencilCloudAllowed: true }, anonymous),
+		).rejects.toMatchObject({
+			provider: "parallel",
+			status: 422,
+			message: expect.stringContaining("search_queries: Field required"),
+		});
+		expect(r.urls()).toEqual([stencilEndpoint]);
 	});
 });
 

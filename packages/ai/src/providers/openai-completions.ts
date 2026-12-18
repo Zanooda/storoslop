@@ -24,23 +24,25 @@ import {
 import { StreamingReasoning } from "../utils/streaming-reasoning";
 import { getKimiCommonHeaders } from "../registry/oauth/kimi";
 import { getEnvApiKey } from "../env-api-key";
-import type {
-	AssistantMessage,
-	Context,
-	Message,
-	MessageAttribution,
-	Model,
-	ProviderSessionState,
-	ServiceTier,
-	StopReason,
-	StreamFunction,
-	StreamOptions,
-	TextContent,
-	ThinkingContent,
-	Tool,
-	ToolCall,
-	ToolChoice,
-	ToolResultMessage,
+import {
+	type AssistantMessage,
+	type AudioContent,
+	type Context,
+	type Message,
+	type MessageAttribution,
+	type Model,
+	type ProviderSessionState,
+	type ServiceTier,
+	type StopReason,
+	type StreamFunction,
+	type StreamOptions,
+	type TextContent,
+	type ThinkingContent,
+	type Tool,
+	type ToolCall,
+	type ToolChoice,
+	type ToolResultMessage,
+	usesSpeedHeaderServiceTier,
 } from "../types";
 import {
 	normalizeSystemPrompts,
@@ -88,12 +90,14 @@ import {
 	type StreamMarkupHealingEvent,
 } from "../utils/stream-markup-healing";
 import { isForcedToolChoice, mapToOpenAICompletionsToolChoice } from "../utils/tool-choice";
+import { reportProviderLatch } from "../utils/provider-latch";
 import { notifyProviderRetry } from "../utils/retry-wait";
 import type {
 	ChatCompletionAssistantMessageParam,
 	ChatCompletionChunk,
 	ChatCompletionContentPart,
 	ChatCompletionContentPartImage,
+	ChatCompletionContentPartInputAudio,
 	ChatCompletionContentPartText,
 	ChatCompletionMessageFunctionToolCall,
 	ChatCompletionMessageParam,
@@ -117,6 +121,7 @@ import { servedModelFromOpenRouterReasoning } from "./anthropic-signature";
 import { resolveCopilotRequestIdentity, wrapFetchForCopilotFallback } from "./github-copilot-headers";
 import { applyCopilotUsageFrame, markMissingCopilotUsageFrame } from "./github-copilot-billing";
 import { getNativeFinishReasonError } from "./native-finish-reason";
+import { recordStencilServedTier, stripStencilBodySpeed } from "./stencil-speed";
 import {
 	applyChatCompletionsReasoningParams,
 	applyChatCompletionsToolStream,
@@ -164,6 +169,7 @@ import {
 	isOpenAICompletionsVisionSupported,
 	joinTextWithImagePlaceholder,
 	flattenFallbackMediaBlocks,
+	NON_AUDIO_PLACEHOLDER,
 	NON_VISION_IMAGE_PLACEHOLDER,
 } from "./vision-guard";
 import { applyFinalizeResult, createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
@@ -1077,6 +1083,7 @@ const streamOpenAICompletionsOnce = (
 				// identity; the sessionId-derived cache-id fallback never does.
 				options?.promptCacheKey ? promptCacheSessionId : undefined,
 				resolveCacheAffinitySessionId(options),
+				options?.serviceTier,
 			);
 			const premiumRequestsTotal = copilotPremiumRequests;
 			let appliedStrictTools = false;
@@ -1119,6 +1126,7 @@ const streamOpenAICompletionsOnce = (
 				activeReasoningEffortFallbackKey = reasoningEffortFallbackKey;
 				const replacedParams = await options?.onPayload?.(params, model);
 				if (replacedParams !== undefined) params = replacedParams as typeof params;
+				if (usesSpeedHeaderServiceTier(model)) stripStencilBodySpeed(params);
 				activeRequestParams = params;
 				rawRequestDump = {
 					provider: model.provider,
@@ -1221,7 +1229,9 @@ const streamOpenAICompletionsOnce = (
 					!disableStrictTools &&
 					isCompiledGrammarTooLargeStrictError(error, capturedErrorResponse)
 				) {
-					disableStrictToolsForScope(providerSessionState, strictToolsScope);
+					if (disableStrictToolsForScope(providerSessionState, strictToolsScope)) {
+						reportProviderLatch(options, model, "strict-tools");
+					}
 					disableStrictTools = true;
 					openaiStream = await createCompletionsStream("none");
 				} else {
@@ -1236,7 +1246,9 @@ const streamOpenAICompletionsOnce = (
 					}
 					// Remember the rejection for the rest of the session so every
 					// subsequent request doesn't pay a strict-400 + retry round-trip.
-					disableStrictToolsForScope(providerSessionState, strictToolsScope);
+					if (disableStrictToolsForScope(providerSessionState, strictToolsScope)) {
+						reportProviderLatch(options, model, "strict-tools");
+					}
 					disableStrictTools = true;
 					openaiStream = await createCompletionsStream("none");
 				}
@@ -1550,7 +1562,7 @@ const streamOpenAICompletionsOnce = (
 				output.usage = parseChunkUsage(
 					rawUsage,
 					model,
-					premiumRequestsTotal,
+					output.usage.premiumRequests ?? premiumRequestsTotal,
 					output.timestamp,
 					parseFireworksCachedPromptTokens(responseHeaders),
 				);
@@ -1653,6 +1665,10 @@ const streamOpenAICompletionsOnce = (
 
 				if (chunk.usage) {
 					applyUsagePayload(chunk.usage);
+				}
+				if (usesSpeedHeaderServiceTier(model) && chunk.service_tier != null) {
+					output.serviceTier =
+						recordStencilServedTier(model, output.usage, chunk.service_tier) ?? output.serviceTier;
 				}
 
 				const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
@@ -2220,11 +2236,13 @@ function createRequestSetup(
 	sessionId?: string,
 	promptCacheAffinityKey?: string,
 	affinitySessionId?: string,
+	serviceTier?: ServiceTier,
 ): OpenAIRequestSetup & { baseUrl: string } {
 	const apiVersion = $env.AZURE_OPENAI_API_VERSION || "2024-10-21";
 	const deploymentName = parseAzureDeploymentNameMap($env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP).get(model.id) ?? model.id;
 	const setup = resolveOpenAIRequestSetup(model, {
 		apiKey,
+		serviceTier,
 		extraHeaders,
 		initiatorOverride,
 		promptCacheSessionId,
@@ -2771,6 +2789,24 @@ function normalizeCompletionsToolCallId(
 		: id;
 }
 
+function convertCompletionsAudio(
+	audio: AudioContent,
+	supportsAudio: boolean,
+): ChatCompletionContentPartInputAudio | ChatCompletionContentPartText {
+	if (!supportsAudio) return { type: "text", text: NON_AUDIO_PLACEHOLDER };
+	switch (audio.mimeType.toLowerCase()) {
+		case "audio/wav":
+		case "audio/x-wav":
+		case "audio/wave":
+			return { type: "input_audio", input_audio: { data: audio.data, format: "wav" } };
+		case "audio/mpeg":
+		case "audio/mp3":
+			return { type: "input_audio", input_audio: { data: audio.data, format: "mp3" } };
+		default:
+			return { type: "text", text: "[audio omitted: Chat Completions requires WAV or MP3]" };
+	}
+}
+
 export function convertMessages(
 	model: Model<"openai-completions">,
 	context: Context,
@@ -2779,6 +2815,8 @@ export function convertMessages(
 ): ChatCompletionMessageParam[] {
 	const params: ChatCompletionMessageParam[] = [];
 	const reasoningPlaceholder = toolReasoningPlaceholder(compat);
+	const supportsImages = isOpenAICompletionsVisionSupported(model);
+	const supportsAudio = model.input.includes("audio");
 
 	const maxNormalizedToolCallIdLength = compat.requiresMistralToolIds
 		? 9
@@ -2882,10 +2920,9 @@ export function convertMessages(
 					content: text,
 				});
 			} else {
-				const supportsImages = isOpenAICompletionsVisionSupported(model);
 				const content: ChatCompletionContentPart[] = [];
 				let omittedImages = false;
-				for (const item of flattenFallbackMediaBlocks(msg.content)) {
+				for (const item of flattenFallbackMediaBlocks(msg.content, true)) {
 					if (item.type === "text") {
 						const text = item.text.toWellFormed();
 						if (text.trim().length === 0) continue;
@@ -2893,6 +2930,8 @@ export function convertMessages(
 							type: "text",
 							text,
 						} satisfies ChatCompletionContentPartText);
+					} else if (item.type === "audio") {
+						content.push(convertCompletionsAudio(item, supportsAudio));
 					} else if (supportsImages) {
 						if (isUnresolvedBlobRef(item.data) && !item.url) {
 							content.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
@@ -3203,23 +3242,44 @@ export function convertMessages(
 			}
 			params.push(assistantMsg);
 		} else if (msg.role === "toolResult") {
-			// Batch consecutive tool results and collect all images
-			const imageBlocks: Array<ChatCompletionContentPartImage | ChatCompletionContentPartText> = [];
+			// Tool messages only carry text. Hoist media after the contiguous batch.
+			const mediaBlocks: ChatCompletionContentPart[] = [];
+			let hasAudioAttachments = false;
 			let j = i;
 
 			for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
 				const toolMsg = transformedMessages[j] as ToolResultMessage;
-
-				// Extract text and image content
-				const textResult = toolMsg.content
-					.filter(c => c.type === "text")
-					.map(c => (c as TextContent).text)
-					.join("\n");
-				const supportsImages = isOpenAICompletionsVisionSupported(model);
-				const hasImages = toolMsg.content.some(c => c.type === "image");
+				const textBlocks: string[] = [];
+				let hasImages = false;
+				for (const block of toolMsg.content) {
+					if (block.type === "text") {
+						textBlocks.push(block.text);
+					} else if (block.type === "audio") {
+						const part = convertCompletionsAudio(block, supportsAudio);
+						if (part.type === "input_audio") {
+							hasAudioAttachments = true;
+							mediaBlocks.push(part);
+							textBlocks.push("(audio attached in following user message)");
+						} else {
+							textBlocks.push(part.text);
+						}
+					} else if (block.type === "image") {
+						hasImages = true;
+						if (!supportsImages) continue;
+						if (isUnresolvedBlobRef(block.data) && !block.url) {
+							mediaBlocks.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
+						} else {
+							mediaBlocks.push({
+								type: "image_url",
+								image_url: {
+									url: block.url ?? `data:${block.mimeType};base64,${block.data}`,
+								},
+							});
+						}
+					}
+				}
+				const textResult = textBlocks.join("\n");
 				const omittedImages = hasImages && !supportsImages;
-
-				// Always send tool result with text (or placeholder if only images)
 				const hasText = textResult.length > 0;
 				const remappedToolCallId = consumeToolCallId(toolMsg.toolCallId);
 				const resolvedToolCallId =
@@ -3243,29 +3303,11 @@ export function convertMessages(
 					toolResultMsg.name = toolMsg.toolName;
 				}
 				params.push(toolResultMsg);
-
-				if (hasImages && supportsImages) {
-					for (const block of toolMsg.content) {
-						if (block.type === "image") {
-							if (isUnresolvedBlobRef(block.data) && !block.url) {
-								imageBlocks.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
-							} else {
-								imageBlocks.push({
-									type: "image_url",
-									image_url: {
-										url: block.url ?? `data:${block.mimeType};base64,${block.data}`,
-									},
-								});
-							}
-						}
-					}
-				}
 			}
 
 			i = j - 1;
 
-			// After all consecutive tool results, add a single user message with all images
-			if (imageBlocks.length > 0) {
+			if (mediaBlocks.length > 0) {
 				if (compat.requiresAssistantAfterToolResult) {
 					params.push({
 						role: "assistant",
@@ -3278,9 +3320,11 @@ export function convertMessages(
 					content: [
 						{
 							type: "text",
-							text: "Attached image(s) from tool result:",
+							text: hasAudioAttachments
+								? "Attached media from tool result:"
+								: "Attached image(s) from tool result:",
 						},
-						...imageBlocks,
+						...mediaBlocks,
 					],
 				});
 				lastRole = "user";

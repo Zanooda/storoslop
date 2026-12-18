@@ -48,6 +48,7 @@ import {
 } from "./types";
 
 import {
+	cfgProvidersStencilCloudSearch,
 	cfgProvidersWebKeyless,
 	cfgProvidersWebSearchProviderChoice,
 	cfgProvidersWebSearchTimeoutSeconds,
@@ -387,6 +388,7 @@ async function executeSearch(
 	// Only a one-shot CLI selector reaches a keyless service once the user turned them off; a
 	// model-chosen `provider` stays behind the gate.
 	const keylessAllowed = selector !== undefined || cfgProvidersWebKeyless.get(activeSettings);
+	const stencilCloudAllowed = cfgProvidersStencilCloudSearch.get(activeSettings);
 	let keylessSkipped = false;
 	const failures: SearchProviderFailure[] = [];
 	let availableProviderCount = 0;
@@ -467,6 +469,8 @@ async function executeSearch(
 				thinkingLevel: candidate.thinkingLevel,
 				modelRegistry,
 				explicit: candidate.explicit,
+				keylessAllowed,
+				stencilCloudAllowed,
 				sessionId,
 			};
 			// An extension may own the request for its provider's models; availability stays the backend's.

@@ -27,7 +27,10 @@ import { agentTranscriptSource } from "@oh-my-pi/pi-coding-agent/modes/agent-hub
 import type { AgentHubRemote } from "@oh-my-pi/pi-coding-agent/modes/view-model/overlays/agent-hub";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { SESSION_TITLE_SLOT_BYTES } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import {
+	COMMITTED_HEAD_CUSTOM_TYPE,
+	SESSION_TITLE_SLOT_BYTES,
+} from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { refreshDirsFromEnv, TempDir } from "@oh-my-pi/pi-utils";
 import type { TranscriptFileIdentity } from "@oh-my-pi/pi-wire";
@@ -384,6 +387,68 @@ describe("collab host transcript reads", () => {
 	const first = `${JSON.stringify({ type: "message", id: "first" })}\n`;
 	const text = `${first}${JSON.stringify({ type: "message", id: "second" })}\n`;
 	const size = Buffer.byteLength(text);
+
+	it("clears committed-head data at every byte cursor without moving records or parent links", async () => {
+		const secret = "private-workspace-rules-and-file-memory";
+		const head = `${JSON.stringify({
+			type: "custom",
+			id: "head",
+			parentId: "first",
+			customType: COMMITTED_HEAD_CUSTOM_TYPE,
+			data: { systemPrompt: [secret], wire: { tools: [{ name: "private-tool", description: secret }] } },
+		})}\n`;
+		const last = `${JSON.stringify({ type: "message", id: "last", parentId: "head" })}\n`;
+		const transcript = `${first}${head}${last}`;
+		const transcriptSize = Buffer.byteLength(transcript);
+		const headStart = Buffer.byteLength(first);
+		const { guest, agentId } = await servedTranscript(transcript);
+
+		guest.send({ t: "fetch-transcript", reqId: 1, agentId, fromByte: 0, atRecordStart: true });
+		const whole = await guest.expect("transcript");
+		expect(whole.error).toBeUndefined();
+		expect(whole.newSize).toBe(transcriptSize);
+		expect(Buffer.byteLength(whole.text)).toBe(transcriptSize);
+		expect(whole.text).not.toContain(secret);
+		expect(whole.text).not.toContain("private-tool");
+		const records = whole.text
+			.trim()
+			.split("\n")
+			.map(line => JSON.parse(line));
+		expect(records[1]).toMatchObject({ id: "head", parentId: "first", customType: COMMITTED_HEAD_CUSTOM_TYPE });
+		expect(records[1].data).toBeUndefined();
+		expect(records[2]).toMatchObject({ id: "last", parentId: "head" });
+
+		const middle = headStart + Math.floor(Buffer.byteLength(head) / 2);
+		guest.send({ t: "fetch-transcript", reqId: 2, agentId, fromByte: middle });
+		const tail = await guest.expect("transcript");
+		expect(tail.error).toBeUndefined();
+		expect(tail.newSize).toBe(transcriptSize);
+		expect(Buffer.byteLength(tail.text)).toBe(transcriptSize - middle);
+		expect(tail.text).not.toContain(secret);
+		expect(tail.text).not.toContain("private-tool");
+		expect(tail.text.endsWith(last)).toBe(true);
+	});
+
+	it("blanks an incomplete record rather than serving unsanitized head content", async () => {
+		const secret = "private-partial-committed-head";
+		const partial = JSON.stringify({
+			type: "custom",
+			id: "head",
+			parentId: "first",
+			customType: COMMITTED_HEAD_CUSTOM_TYPE,
+			data: { systemPrompt: [secret] },
+		}).slice(0, -2);
+		const { guest, agentId, sessionFile } = await servedTranscript(`${first}${partial}`);
+
+		guest.send({ t: "fetch-transcript", reqId: 1, agentId, fromByte: first.length, atRecordStart: true });
+		expect(await guest.expect("transcript")).toEqual({
+			t: "transcript",
+			reqId: 1,
+			text: " ".repeat(Buffer.byteLength(partial)),
+			newSize: first.length + Buffer.byteLength(partial),
+			file: identityOf(sessionFile),
+		});
+	});
 
 	it("answers an unflagged read from inside a record with the bytes from there", async () => {
 		// The activity index starts its first read of a long transcript inside a record.
