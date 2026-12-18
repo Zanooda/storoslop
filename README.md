@@ -610,7 +610,7 @@ Key ideas:
 
 ### Upstream baseline & reconciliation
 
-Beyond its [Pi](https://github.com/badlogic/pi-mono) lineage, storoslop actively tracks the [oh-my-pi](https://github.com/can1357/oh-my-pi) upstream (`can1357/oh-my-pi`). Latest integrated baseline: **upstream `main` `5ce928e046`**, merged 2026-12-18; the fork itself targets `1.6.4`. The fork diverges deliberately, so each integration reconciles the overlapping files rather than blindly accepting upstream:
+Beyond its [Pi](https://github.com/badlogic/pi-mono) lineage, storoslop actively tracks the [oh-my-pi](https://github.com/can1357/oh-my-pi) upstream (`can1357/oh-my-pi`). Latest integrated baseline: **upstream `main` `a4f79e99a7`**, merged 2026-12-18; the fork itself targets `1.6.4`. The fork diverges deliberately, so each integration reconciles the overlapping files rather than blindly accepting upstream:
 
 **Keep-fork** (preserved where the fork intentionally diverges):
 
@@ -674,10 +674,11 @@ Beyond its [Pi](https://github.com/badlogic/pi-mono) lineage, storoslop actively
 - browser tabs belong to the agent that opened them rather than its conversation id, so a subagent's `browser.close({ all: true })` no longer closes its parent's tabs and tabs survive `/new`, `/resume`, fork, and branch
 - `models.yml` `tokenizer:` override (`tokenizer: cl100k`) on a custom model or an override entry
 - Linux `agent.db` corruption fix: grep, `read`, the bash tool, extensions and eval reading the database while this process holds it open no longer wipe stored logins, and `write`/`tts` now refuse to overwrite a database this process has open
-- Stencil Cloud pass provider, delta tunnel, plan speed controls and banked resets; Parallel web search can route through Stencil Cloud
+- Stencil Cloud pass provider, delta tunnel, plan speed controls and banked resets; Parallel web search can route through Stencil Cloud with explicit opt-in
 - Computer-use agent cursor, live drawing and scoped observation helpers, stricter local control confirmation, and Windows takeover interruption
 - `/reload` prompt/context rereads and `/btw` follow-ups and steering
 - Session leases that survive daemon disconnects and restarts; metaharness host-environment isolation and verifier-log containment
+- Managed Chrome for Testing Stable updates with running-process pruning and resumable downloads
 
 ### Project inputs and trust
 

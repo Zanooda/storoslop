@@ -12,9 +12,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { TextPredictor } from "@oh-my-pi/pi-natives";
-import type { ModuleClient, ModuleContext, ModuleUnit } from "../../src/daemon/module";
+import type { DaemonModule, ModuleClient, ModuleContext, ModuleUnit } from "../../src/daemon/module";
 import { predictModule } from "../../src/daemon/modules/predict";
 import { GLOBAL_SCOPE, type UnitSnapshot } from "../../src/daemon/protocol";
+import { DaemonStore } from "../../src/daemon/store";
+import { type UnitConnection, UnitTable } from "../../src/daemon/units";
 import * as foreignHistory from "../../src/predict/foreign-history";
 import {
 	type TextPredictCallMethod,
@@ -71,9 +73,27 @@ async function suggestion(unit: ModuleUnit): Promise<string | undefined> {
 	return (await call(unit, "complete", COMPLETE))?.suffix;
 }
 
+// These regressions exercise real daemon deadlines; fake timers would not prove settlement against the platform clock.
+async function settleWithin<T>(promise: Promise<T>, ms: number) {
+	return Promise.race([
+		promise.then(value => ({ settled: true as const, value })),
+		Bun.sleep(ms).then(() => ({ settled: false as const })),
+	]);
+}
+
+/** Hold native close at the daemon boundary, then exercise the real close during cleanup. */
+function holdClose(gate: Promise<void>): void {
+	const close = TextPredictor.prototype.close;
+	vi.spyOn(TextPredictor.prototype, "close").mockImplementation(async function (this: TextPredictor) {
+		await gate;
+		await close.call(this);
+	});
+}
+
 describe("daemon predict module", () => {
 	let root: string;
 	const open: ModuleUnit[] = [];
+	const tables: { table: UnitTable; store: DaemonStore; units: ModuleUnit[] }[] = [];
 
 	beforeEach(async () => {
 		root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-predict-module-"));
@@ -83,6 +103,11 @@ describe("daemon predict module", () => {
 
 	afterEach(async () => {
 		for (const unit of open.splice(0)) await unit.stop("test done");
+		for (const { table, store, units } of tables.splice(0)) {
+			await table.shutdown();
+			await Promise.all(units.map(unit => unit.exited));
+			store.close();
+		}
 		vi.restoreAllMocks();
 		await fs.rm(root, { recursive: true, force: true });
 	});
@@ -95,25 +120,65 @@ describe("daemon predict module", () => {
 		return dir;
 	}
 
+	function moduleParams(agentDir: string) {
+		return {
+			agentDir,
+			historyDbPath: path.join(agentDir, "history.db"),
+			modelDir: path.join(agentDir, "models", "smollm"),
+			stateDirs: {
+				ngram: path.join(agentDir, "predict", "ngram"),
+				smollm: path.join(agentDir, "predict", "smollm"),
+				apple: path.join(agentDir, "predict", "apple"),
+			},
+		};
+	}
+
 	async function openUnit(agentDir: string): Promise<ModuleUnit> {
 		const unit = await predictModule.open(CONTEXT, {
 			unitId: `predict-${open.length}`,
 			scope: GLOBAL_SCOPE,
 			key: textPredictKey(agentDir),
-			params: {
-				agentDir,
-				historyDbPath: path.join(agentDir, "history.db"),
-				modelDir: path.join(agentDir, "models", "smollm"),
-				stateDirs: {
-					ngram: path.join(agentDir, "predict", "ngram"),
-					smollm: path.join(agentDir, "predict", "smollm"),
-					apple: path.join(agentDir, "predict", "apple"),
-				},
-			},
+			params: moduleParams(agentDir),
 			client: CLIENT,
 		});
 		open.push(unit);
 		return unit;
+	}
+
+	async function openTableUnit(agentDir: string) {
+		const store = DaemonStore.open(path.join(root, `daemon-${crypto.randomUUID()}.db`));
+		const units: ModuleUnit[] = [];
+		const module: DaemonModule = {
+			...predictModule,
+			async open(context, request) {
+				const unit = await predictModule.open(context, request);
+				units.push(unit);
+				return unit;
+			},
+		};
+		const table = new UnitTable({
+			store,
+			modules: [module],
+			resumed: false,
+			leaseGraceMs: 0,
+			onLivenessChange() {},
+		});
+		await table.start();
+		tables.push({ table, store, units });
+		const connection: UnitConnection = {
+			client: { ...CLIENT, connectionId: crypto.randomUUID() },
+			closed: false,
+			send() {},
+		};
+		const request = {
+			kind: predictModule.kind,
+			scope: GLOBAL_SCOPE,
+			key: textPredictKey(agentDir),
+			params: moduleParams(agentDir),
+			policy: { idleMs: 50 },
+		};
+		const opened = await table.open(connection, request);
+		return { table, store, units, connection, request, opened };
 	}
 
 	it("`sync` learns history rows added after open, ingesting only rows past the cursor", async () => {
@@ -180,6 +245,128 @@ describe("daemon predict module", () => {
 
 		clock.mockReturnValue(now + 60_000);
 		expect((await call(unit, "complete", query))?.suffix).toBe("uibble");
+	});
+
+	it("`stop` frees its native engines instead of leaving them to GC", async () => {
+		const unit = await openUnit(await agentDir("frees", ZQORBIT_PROMPTS));
+		const predictors: TextPredictor[] = [];
+		const ready = TextPredictor.prototype.ready;
+		vi.spyOn(TextPredictor.prototype, "ready").mockImplementation(function (this: TextPredictor) {
+			predictors.push(this);
+			return ready.call(this);
+		});
+		expect(await suggestion(unit)).toBe("orbit");
+		expect(predictors).toHaveLength(1);
+
+		await unit.stop("ps stop");
+		await expect(predictors[0].complete(COMPLETE.before, COMPLETE.prefix)).rejects.toThrow(
+			"text prediction engine stopped",
+		);
+	});
+
+	it("bounds an explicit daemon stop when native close never settles", async () => {
+		const harness = await openTableUnit(await agentDir("stop-deadline", ZQORBIT_PROMPTS));
+		const closeGate = Promise.withResolvers<void>();
+		let action: Promise<unknown> = Promise.resolve();
+		try {
+			expect(await suggestion(harness.units[0])).toBe("orbit");
+			holdClose(closeGate.promise);
+			const startedAt = Date.now();
+			action = harness.table.stop({ op: "stop", unit: harness.opened.unit.id, timeoutMs: 50 });
+			const result = await settleWithin(action, 500);
+			expect(Date.now() - startedAt).toBeLessThan(500);
+			expect(result).toMatchObject({
+				settled: true,
+				value: { unit: { state: "exited", exitReason: "stopped" } },
+			});
+		} finally {
+			closeGate.resolve();
+			await action;
+		}
+	});
+
+	it("bounds an idle flush-stop when native close never settles", async () => {
+		const harness = await openTableUnit(await agentDir("idle-deadline", ZQORBIT_PROMPTS));
+		const closeGate = Promise.withResolvers<void>();
+		let action: Promise<unknown> = Promise.resolve();
+		try {
+			expect(await suggestion(harness.units[0])).toBe("orbit");
+			holdClose(closeGate.promise);
+			action = harness.table.wait({
+				op: "wait",
+				unit: harness.opened.unit.id,
+				for: "exit",
+				timeoutMs: 2_400,
+			});
+			harness.table.release(harness.connection, harness.opened.lease!);
+			const result = await settleWithin(action, 2_600);
+			expect(result).toMatchObject({
+				settled: true,
+				value: { matched: true, unit: { state: "exited", exitReason: "idle" } },
+			});
+		} finally {
+			closeGate.resolve();
+			await action;
+		}
+	});
+
+	it("bounds replacement when the old native close never settles", async () => {
+		const harness = await openTableUnit(await agentDir("replacement-deadline", ZQORBIT_PROMPTS));
+		const closeGate = Promise.withResolvers<void>();
+		let action: Promise<unknown> = Promise.resolve();
+		try {
+			expect(await suggestion(harness.units[0])).toBe("orbit");
+			holdClose(closeGate.promise);
+			const waited = harness.table.wait({
+				op: "wait",
+				unit: harness.opened.unit.id,
+				for: "exit",
+				timeoutMs: 2_400,
+			});
+			action = (async () => {
+				const opened = await harness.table.open(harness.connection, { ...harness.request, replace: true });
+				return { opened, exited: await waited };
+			})();
+			const result = await settleWithin(action, 2_600);
+			expect(result).toMatchObject({
+				settled: true,
+				value: {
+					opened: { created: true },
+					exited: { matched: true, unit: { state: "exited", exitReason: "replaced" } },
+				},
+			});
+		} finally {
+			closeGate.resolve();
+			await action;
+		}
+	});
+
+	it("bounds daemon shutdown when native close never settles", async () => {
+		const harness = await openTableUnit(await agentDir("shutdown-deadline", ZQORBIT_PROMPTS));
+		const closeGate = Promise.withResolvers<void>();
+		let action: Promise<unknown> = Promise.resolve();
+		try {
+			expect(await suggestion(harness.units[0])).toBe("orbit");
+			holdClose(closeGate.promise);
+			const waited = harness.table.wait({
+				op: "wait",
+				unit: harness.opened.unit.id,
+				for: "exit",
+				timeoutMs: 2_400,
+			});
+			action = (async () => {
+				await harness.table.shutdown();
+				return waited;
+			})();
+			const result = await settleWithin(action, 2_600);
+			expect(result).toMatchObject({
+				settled: true,
+				value: { matched: true, unit: { state: "exited", exitReason: "daemon exited" } },
+			});
+		} finally {
+			closeGate.resolve();
+			await action;
+		}
 	});
 
 	it.each(["flush", "stop"] as const)(

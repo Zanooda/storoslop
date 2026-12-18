@@ -2331,13 +2331,16 @@ export class UnitTable {
 					logger.warn("Module unit flush failed", { id: entry.snapshot.id, error: errorMessage(error) });
 				}
 			}
-			try {
-				await unit.stop(reason);
-			} catch (error) {
-				logger.warn("Module unit stop failed", { id: entry.snapshot.id, error: errorMessage(error) });
-			}
-			// Not a bare sleep race: its pending timer would hold a shut-down daemon open for the full timeout.
-			await withTimeout(unit.exited, timeoutMs + 1_000, "module unit exit timed out").catch(() => {});
+			const stopped = (async () => {
+				try {
+					await unit.stop(reason);
+				} catch (error) {
+					logger.warn("Module unit stop failed", { id: entry.snapshot.id, error: errorMessage(error) });
+				}
+				await unit.exited;
+			})();
+			// One deadline covers both waits; a close that never settles cannot extend the request.
+			await withTimeout(stopped, timeoutMs, "module unit exit timed out").catch(() => {});
 			this.#settleModule(entry, unit, undefined, reason);
 			return;
 		}

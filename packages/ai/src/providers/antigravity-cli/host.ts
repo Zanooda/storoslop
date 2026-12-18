@@ -64,6 +64,8 @@ const ANNOUNCEMENT_TIMEOUT_MS = 2_000;
 // Leave enough time to force-stop a process that never acknowledges cancellation.
 const HOLD_LIMIT_MS = 165_000;
 const CANCEL_TIMEOUT_MS = 5_000;
+// agy accepts a steer by settling its in-flight prompt, which waits out the whole model call.
+const STEER_TIMEOUT_MS = 120_000;
 // An idle, turn-free ACP process can always be relaunched and reload its disk history.
 const IDLE_STOP_MS = 10 * 60_000;
 const MCP_TOOL_NAME = /\bmcp_ide-tools_(\S+)/;
@@ -129,6 +131,12 @@ export interface AgyHostOptions {
 	startTransport?: (options: AgyTransportOptions) => Promise<AgyTransport>;
 	holdLimitMs?: number;
 	cancelTimeoutMs?: number;
+	/**
+	 * How long a steering prompt may wait for agy to settle its in-flight prompt; accepting a
+	 * steer waits out the entire previous model call. The parked call's hold-limit expiry remains
+	 * armed and can detach it first.
+	 */
+	steerTimeoutMs?: number;
 	announcementTimeoutMs?: number;
 	startupTimeoutMs?: number;
 	/** Stop an idle, turn-free ACP process after this long; disk history reloads on the next turn. */
@@ -171,6 +179,8 @@ interface ActiveStep {
 
 interface PendingCall {
 	call: ToolCall;
+	/** The prompt that issued the call; steering may replace the host's current turn. */
+	turn: Turn | undefined;
 	/** Meaningful once the call is the host's parked call; queued siblings stay `parked`. */
 	state: "parked" | "cancelling" | "detached";
 	settle(output: McpToolOutput): void;
@@ -230,6 +240,7 @@ export class AgyHost implements ProviderSessionState {
 			startTransport: options.startTransport ?? startTransport,
 			holdLimitMs: options.holdLimitMs ?? HOLD_LIMIT_MS,
 			cancelTimeoutMs: options.cancelTimeoutMs ?? CANCEL_TIMEOUT_MS,
+			steerTimeoutMs: options.steerTimeoutMs ?? STEER_TIMEOUT_MS,
 			announcementTimeoutMs: options.announcementTimeoutMs ?? ANNOUNCEMENT_TIMEOUT_MS,
 			startupTimeoutMs: options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
 			idleStopMs: options.idleStopMs ?? IDLE_STOP_MS,
@@ -238,6 +249,7 @@ export class AgyHost implements ProviderSessionState {
 		if (
 			this.#options.holdLimitMs <= 0 ||
 			this.#options.cancelTimeoutMs <= 0 ||
+			this.#options.steerTimeoutMs <= 0 ||
 			this.#options.holdLimitMs + this.#options.cancelTimeoutMs >= 180_000
 		) {
 			throw new Error("Antigravity CLI cancellation must finish before its 180s MCP deadline");
@@ -382,22 +394,13 @@ export class AgyHost implements ProviderSessionState {
 					this.#releasePending();
 					this.#prompt(model.id, [...lateToolResultPrompt(plan.toolResult), ...plan.input.flatMap(inputBlocks)]);
 				} else {
-					pending?.expiry.cancel();
 					const delivery = plan.toolResult && toolResultDelivery(plan.toolResult);
 					const steer = [...(delivery?.prompt ?? []), ...plan.input.flatMap(inputBlocks)];
 					if (steer.length > 0) {
 						const previous = this.#turn;
 						this.#prompt(model.id, steer);
 						// The old prompt settling proves agy accepted the steer before the held tool resumes.
-						if (previous)
-							await this.#setup(
-								withTimeout(
-									previous.response.promise,
-									this.#options.cancelTimeoutMs,
-									"Antigravity CLI did not accept steering",
-									this.#options.schedule,
-								),
-							);
+						if (previous) await this.#awaitSteerAcceptance(previous);
 					}
 					if (pending?.drain) await this.#setup(pending.drain);
 					if (delivery) {
@@ -454,6 +457,24 @@ export class AgyHost implements ProviderSessionState {
 			"Antigravity CLI setup timed out",
 			this.#options.schedule,
 		);
+	}
+
+	/**
+	 * Steer acceptance waits out the whole previous model call, so it uses its own
+	 * `steerTimeoutMs` instead of the `startupTimeoutMs` cap that #setup enforces.
+	 */
+	async #awaitSteerAcceptance(previous: Turn): Promise<void> {
+		const step = this.#step;
+		if (!step) throw new Error("Antigravity CLI request ended during setup");
+		await Promise.race([
+			withTimeout(
+				previous.response.promise,
+				this.#options.steerTimeoutMs,
+				"Antigravity CLI did not accept steering",
+				this.#options.schedule,
+			),
+			step.interrupted.promise,
+		]);
 	}
 
 	#requireProcess(): AgyProcess {
@@ -770,7 +791,7 @@ export class AgyHost implements ProviderSessionState {
 		pending.expiry.cancel();
 		this.#dropQueued(errorOutput("Tool call cancelled before execution: the turn was interrupted."));
 		pending.state = "cancelling";
-		pending.drain = this.#cancelTurn().then(() => {
+		pending.drain = this.#cancelTurn(pending.turn).then(() => {
 			if (this.#pending !== pending)
 				throw new Error("Antigravity CLI tool call was interrupted during cancellation");
 			pending.state = "detached";
@@ -784,8 +805,7 @@ export class AgyHost implements ProviderSessionState {
 	}
 
 	/** cancel() writes a notification; only the outstanding prompt's cancelled response acknowledges it. */
-	#cancelTurn(): Promise<void> {
-		const turn = this.#turn;
+	#cancelTurn(turn: Turn | undefined): Promise<void> {
 		if (!turn) return Promise.resolve();
 		if (turn.cancellation) return turn.cancellation;
 		turn.cancelling = true;
@@ -800,10 +820,11 @@ export class AgyHost implements ProviderSessionState {
 				"Antigravity CLI did not confirm cancellation",
 				this.#options.schedule,
 			);
-			if (response.stopReason !== "cancelled" || this.#turn !== turn)
-				throw new Error("Antigravity CLI cancellation was not acknowledged");
-			this.#turn = undefined;
-			this.#resetAnnouncements();
+			if (response.stopReason !== "cancelled") throw new Error("Antigravity CLI cancellation was not acknowledged");
+			if (this.#turn === turn) {
+				this.#turn = undefined;
+				this.#resetAnnouncements();
+			}
 		})();
 		return turn.cancellation;
 	}
@@ -813,7 +834,7 @@ export class AgyHost implements ProviderSessionState {
 		this.#pending?.expiry.cancel();
 		try {
 			if (this.#pending?.drain) await this.#pending.drain;
-			await this.#cancelTurn();
+			await this.#cancelTurn(this.#turn);
 			const cancelled = errorOutput("Tool call cancelled: the supplied conversation changed.");
 			this.#releasePending()?.settle(cancelled);
 			this.#dropQueued(cancelled);
@@ -866,6 +887,7 @@ export class AgyHost implements ProviderSessionState {
 			call: { type: "toolCall", id: `agy_${crypto.randomUUID().replaceAll("-", "")}`, name, arguments: args },
 			state: "parked",
 			settle: result.resolve,
+			turn,
 			expiry: this.#options.schedule(this.#options.holdLimitMs, () => {
 				if (this.#pending === pending) this.#detach(pending);
 				else pending.expired = true;
@@ -1026,7 +1048,7 @@ export class AgyHost implements ProviderSessionState {
 	#rateLimited(detail: string): void {
 		const error = rateLimitError(detail);
 		const fail = () => this.#fail(error);
-		this.#cancelTurn().then(fail, fail);
+		this.#cancelTurn(this.#turn).then(fail, fail);
 	}
 
 	#turnEnded(turn: Turn, response: PromptResponse): void {

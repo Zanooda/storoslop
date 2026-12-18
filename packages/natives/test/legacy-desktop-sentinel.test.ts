@@ -61,6 +61,33 @@ describe("loaded addon release validation", () => {
 		expect(() => validateLoadedBindings(workspace, { grep: () => {} }, unused)).not.toThrow();
 	});
 
+	it("rejects a same-release TextPredictor without close with a rebuild diagnostic", () => {
+		const candidate = "/stale/pi_natives.linux-x64.node";
+		const validatePredictor = (TextPredictor: unknown) => () =>
+			validateLoadedBindings(ctxFor("1.6.4"), { ...reporting("1.6.4"), TextPredictor }, candidate);
+		expect(
+			validatePredictor(
+				class {
+					close() {}
+				},
+			),
+		).not.toThrow();
+		expect(
+			validatePredictor(
+				class {
+					ready() {}
+				},
+			),
+		).toThrow("TextPredictor.close");
+		expect(
+			validatePredictor(
+				class {
+					ready() {}
+				},
+			),
+		).toThrow("bun run build:native");
+	});
+
 	it("reports a mid-session upgrade (restart) only when disk has the expected stamp", async () => {
 		for (const resident of [reporting("16.3.10"), { __piNativesV16_3_10: () => {}, grep: () => {} }]) {
 			const message = await validate("16.3.11", resident, stamped("16.3.11"));

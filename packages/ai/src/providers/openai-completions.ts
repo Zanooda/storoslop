@@ -129,6 +129,7 @@ import {
 	applyOpenAIGatewayRouting,
 	applyOpenAIServiceTier,
 	applyProviderReportedCost,
+	applyReportedUsageCost,
 	applyWireModelIdTransform,
 	calculateOpenAIUsageAccounting,
 	clearOpenAIStrictToolsState,
@@ -475,6 +476,7 @@ type OpenAICompletionsToolMessageParam = ChatCompletionToolMessageParam & {
 };
 
 type OpenAICompletionsUsageLike = {
+	cost?: unknown;
 	completion_tokens?: unknown;
 	prompt_tokens?: unknown;
 	cached_tokens?: unknown;
@@ -1559,13 +1561,19 @@ const streamOpenAICompletionsOnce = (
 				output.stopReason !== "error" &&
 				output.stopReason !== "aborted";
 			const applyUsagePayload = (rawUsage: object): void => {
-				output.usage = parseChunkUsage(
+				const previousCost = output.usage.cost;
+				const usage = parseChunkUsage(
 					rawUsage,
 					model,
 					output.usage.premiumRequests ?? premiumRequestsTotal,
 					output.timestamp,
 					parseFireworksCachedPromptTokens(responseHeaders),
 				);
+				// Token-only trailing chunks must not replace an authoritative charge with a fresh estimate.
+				if (previousCost.providerReported === true && usage.cost.providerReported !== true) {
+					usage.cost = previousCost;
+				}
+				output.usage = usage;
 				if (copilotAiu) output.usage.aiu = copilotAiu;
 				sawUsagePayload = true;
 				awaitTrailingUsageDetails = !hasPositiveCacheReadTokenField(rawUsage);
@@ -2681,7 +2689,11 @@ export function parseChunkUsage(
 		...(premiumRequests !== undefined ? { premiumRequests } : {}),
 	};
 	calculateCost(model, usage, timestamp);
-	applyProviderReportedCost(model, usage, rawUsage);
+	if (resolveCatalogPolicy(model).reportsCompletionsCost === true) {
+		applyReportedUsageCost(usage, usageLike.cost);
+	} else {
+		applyProviderReportedCost(model, usage, rawUsage);
+	}
 	return usage;
 }
 

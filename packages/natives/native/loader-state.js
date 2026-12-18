@@ -552,10 +552,18 @@ function isCompatiblePreSentinelNativeAddon(bindings, diskHasExpectedStamp) {
 }
 
 export function validateLoadedBindings(ctx, bindings, candidate) {
+	// A fork can change this ABI without changing its release stamp. Check only
+	// the required method so other absent exports keep their capability-probe meaning.
+	const TextPredictor = bindings.TextPredictor;
+	if (typeof TextPredictor === "function" && typeof TextPredictor.prototype?.close !== "function") {
+		throw new Error(
+			missingNativeExportMessage("TextPredictor.close", describeLoadedAddon(bindings, candidate, ctx)),
+		);
+	}
 	// In workspace dev (running out of `packages/natives/native/` rather than a
 	// `node_modules` install or a compiled bundle) the local `.node` only gains
 	// the new release stamp after `bun --cwd=packages/natives run build`. Skip
-	// validation there so a stale post-pull dev tree boots while the rebuild
+	// release validation there so a stale post-pull dev tree boots while the rebuild
 	// completes; install and compiled-binary paths still validate. The mismatch
 	// is not swallowed silently: `native/index.js` exports `missingNativeExport`
 	// for every symbol the stale addon predates, so the first call through one

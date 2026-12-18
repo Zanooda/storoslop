@@ -607,7 +607,7 @@ storoslop 派生自 [Mario Zechner](https://github.com/mariozechner) 的 [pi-mon
 
 ### 上游基线与整合
 
-除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `5ce928e046`**，于 2026-12-18 合并；本 fork 自身的目标版本为 `1.6.4`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
+除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `a4f79e99a7`**，于 2026-12-18 合并；本 fork 自身的目标版本为 `1.6.4`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
 
 **保留 fork 的部分**（fork 有意分叉之处予以保留）：
 
@@ -671,10 +671,11 @@ storoslop 派生自 [Mario Zechner](https://github.com/mariozechner) 的 [pi-mon
 - 浏览器标签页归属于打开它的智能体而非其对话 id，因此子智能体的 `browser.close({ all: true })` 不再关闭父智能体的标签页，标签页也能在 `/new`、`/resume`、fork 和 branch 后存活
 - `models.yml` 的 `tokenizer:` 覆盖（自定义模型或覆盖条目上的 `tokenizer: cl100k`）
 - Linux `agent.db` 损坏修复：grep、`read`、bash 工具、扩展和 eval 在本进程持有数据库时读取它，不再抹掉已存储的登录信息；`write`/`tts` 现在拒绝覆盖本进程已打开的数据库
-- Stencil Cloud pass 提供商、delta tunnel、计划速度控制与储备重置额度；Parallel 网页搜索可经 Stencil Cloud 路由
+- Stencil Cloud pass 提供商、delta tunnel、计划速度控制与储备重置额度；Parallel 网页搜索可经明确授权后通过 Stencil Cloud 路由
 - Computer-use 智能体光标、实时绘图与范围化观察辅助功能、更严格的本地控制确认，以及 Windows 接管中断
 - `/reload` 提示词/上下文重新读取，以及 `/btw` 后续提问与引导
 - 可跨守护进程断连与重启保留的会话租约；metaharness 主机环境隔离与验证器日志隔离
+- 托管 Chrome for Testing Stable 更新，支持运行中进程保护式清理与可恢复下载
 
 ### 项目输入与信任
 

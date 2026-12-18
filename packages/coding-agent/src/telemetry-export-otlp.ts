@@ -93,7 +93,9 @@ export function isTelemetryExportEnabled(): boolean {
  *
  * The resolver only decides whether the model's price is known, by registry
  * provider id and requested model id. The USD values are the ones the
- * provider already computed and persisted, never a recomputation.
+ * provider already computed and persisted, never a recomputation. An
+ * authoritative provider-reported zero stays known without registry pricing;
+ * an unmarked zero remains unavailable.
  */
 export function estimateProviderCost(
 	context: CostEstimatorContext,
@@ -101,7 +103,11 @@ export function estimateProviderCost(
 ): CostEstimate {
 	const providerId = context.providerId ?? context.provider;
 	const modelId = context.modelId ?? context.model;
-	if (!modelPricingResolver(providerId, modelId) && context.usageCost.total === 0) {
+	if (
+		!modelPricingResolver(providerId, modelId) &&
+		context.usageCost.total === 0 &&
+		context.usageCost.providerReported !== true
+	) {
 		return { unavailable: "model_price_unavailable" };
 	}
 	return {

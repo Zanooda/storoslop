@@ -19,8 +19,10 @@ import { assistantMessage, testModel } from "./helpers/uai2";
 
 interface FakeTimer {
 	delayMs: number;
+	dueMs: number;
 	callback(): void;
 	cancelled: boolean;
+	fired: boolean;
 	cancel(): void;
 }
 
@@ -46,12 +48,40 @@ class Harness {
 	readonly loadSessions: string[] = [];
 	readonly sessions: string[] = [];
 	readonly geminiDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-host-test-"));
+	now = 0;
 
 	schedule = (delayMs: number, callback: () => void): FakeTimer => {
-		const timer: FakeTimer = { delayMs, callback, cancelled: false, cancel: () => (timer.cancelled = true) };
+		const timer: FakeTimer = {
+			delayMs,
+			dueMs: this.now + delayMs,
+			callback,
+			cancelled: false,
+			fired: false,
+			cancel: () => (timer.cancelled = true),
+		};
 		this.timers.push(timer);
 		return timer;
 	};
+
+	async flush(): Promise<void> {
+		for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	}
+
+	async advance(ms: number): Promise<void> {
+		const target = this.now + ms;
+		for (;;) {
+			const next = this.timers
+				.filter(timer => !timer.cancelled && !timer.fired && timer.dueMs <= target)
+				.sort((a, b) => a.dueMs - b.dueMs)[0];
+			if (!next) break;
+			this.now = next.dueMs;
+			next.fired = true;
+			next.callback();
+			await this.flush();
+		}
+		this.now = target;
+		await this.flush();
+	}
 
 	/** A connection whose first prompt emits text, then ends the turn. */
 	startTransport = (options: AgyTransportOptions): Promise<AgyTransport> => {
@@ -568,6 +598,166 @@ describe("AgyHost usage of prompts that end without a live step", () => {
 				totalTokens: 19_422 + 36_310,
 				reasoningTokens: 170,
 			});
+		} finally {
+			host.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps steering alive past the cancel timeout while agy settles the previous prompt", async () => {
+		const harness = new Harness();
+		const cancelTimeoutMs = 5;
+		const steerTimeoutMs = 40;
+		let releasePrevious!: () => void;
+		const host = new AgyHost({
+			cancelTimeoutMs,
+			steerTimeoutMs,
+			schedule: harness.schedule,
+			startTransport: options => {
+				const previous = Promise.withResolvers<void>();
+				releasePrevious = previous.resolve;
+				let toolResult: Promise<McpToolOutput> | undefined;
+				const connection = scriptedConnection(harness, [
+					async sessionId => {
+						announce(options, sessionId, "t1");
+						toolResult = options.onCall("read", { path: "a" }, sessionId);
+						await previous.promise;
+						return { stopReason: "end_turn", usage: EARLIER };
+					},
+					async sessionId => {
+						await toolResult;
+						harness.emitText(options, sessionId, "done");
+						return { stopReason: "end_turn", usage: LATER };
+					},
+				]);
+				const transport = new FakeTransport(connection);
+				harness.transports.push(transport);
+				return Promise.resolve(transport);
+			},
+		});
+		try {
+			const messages: Message[] = [user("read a")];
+			const parked = await step(harness, host, messages);
+			messages.push(parked.output, readResult(parked, "A"), user("also say done"));
+			const steered = step(harness, host, messages);
+			// Let the steer prompt start, then fire the cancel cliff before agy settles the previous prompt.
+			for (let round = 0; round < 10; round++) {
+				await Bun.sleep(0);
+				for (const timer of [...harness.timers]) {
+					if (timer.delayMs === cancelTimeoutMs && !timer.cancelled) timer.callback();
+				}
+			}
+			releasePrevious();
+			const finished = await steered;
+			expect(harness.sessions).toHaveLength(1);
+			expect(finished.output.stopReason).toBe("stop");
+			expect(harness.transports[0]!.closed).toBe(false);
+		} finally {
+			host.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps the parked call's MCP deadline armed while steering", async () => {
+		const harness = new Harness();
+		let toolResult: Promise<McpToolOutput> | undefined;
+		const host = new AgyHost({
+			holdLimitMs: 165_000,
+			cancelTimeoutMs: 5_000,
+			steerTimeoutMs: 120_000,
+			schedule: harness.schedule,
+			startTransport: options => {
+				const connection = scriptedConnection(harness, [
+					async (sessionId, cancelled) => {
+						announce(options, sessionId, "t1");
+						toolResult = options.onCall("read", { path: "a" }, sessionId);
+						await cancelled;
+						return { stopReason: "cancelled", usage: EARLIER };
+					},
+					async sessionId => {
+						await toolResult;
+						harness.emitText(options, sessionId, "done");
+						return { stopReason: "end_turn", usage: LATER };
+					},
+				]);
+				const transport = new FakeTransport(connection);
+				harness.transports.push(transport);
+				return Promise.resolve(transport);
+			},
+		});
+		try {
+			const messages: Message[] = [user("read a")];
+			const parked = await step(harness, host, messages);
+			const result = toolResult;
+			if (!result) throw new Error("tool call was not started");
+			let settledAt: number | undefined;
+			void result.then(() => (settledAt = harness.now));
+			await harness.advance(160_000);
+			messages.push(parked.output, readResult(parked, "A"), user("also say done"));
+			const steered = step(harness, host, messages);
+			void steered.catch(() => undefined);
+			await harness.flush();
+			await harness.advance(20_000);
+
+			expect(settledAt).toBe(165_000);
+			expect(await result).toMatchObject({ isError: true });
+			await steered.catch(() => undefined);
+		} finally {
+			host.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps steering alive past the startup timeout cap while agy settles the previous prompt", async () => {
+		const harness = new Harness();
+		const cancelTimeoutMs = 5;
+		const steerTimeoutMs = 200;
+		const startupTimeoutMs = 20;
+		let releasePrevious!: () => void;
+		const host = new AgyHost({
+			cancelTimeoutMs,
+			steerTimeoutMs,
+			startupTimeoutMs,
+			schedule: harness.schedule,
+			startTransport: options => {
+				const previous = Promise.withResolvers<void>();
+				releasePrevious = previous.resolve;
+				let toolResult: Promise<McpToolOutput> | undefined;
+				const connection = scriptedConnection(harness, [
+					async sessionId => {
+						announce(options, sessionId, "t1");
+						toolResult = options.onCall("read", { path: "a" }, sessionId);
+						await previous.promise;
+						return { stopReason: "end_turn", usage: EARLIER };
+					},
+					async sessionId => {
+						await toolResult;
+						harness.emitText(options, sessionId, "done");
+						return { stopReason: "end_turn", usage: LATER };
+					},
+				]);
+				const transport = new FakeTransport(connection);
+				harness.transports.push(transport);
+				return Promise.resolve(transport);
+			},
+		});
+		try {
+			const messages: Message[] = [user("read a")];
+			const parked = await step(harness, host, messages);
+			messages.push(parked.output, readResult(parked, "A"), user("also say done"));
+			const steered = step(harness, host, messages);
+			// Let the steer prompt start, then fire the startup cap before agy settles the previous prompt.
+			for (let round = 0; round < 10; round++) {
+				await Bun.sleep(0);
+				for (const timer of [...harness.timers]) {
+					if (timer.delayMs === startupTimeoutMs && !timer.cancelled) timer.callback();
+				}
+			}
+			releasePrevious();
+			const finished = await steered;
+			expect(harness.sessions).toHaveLength(1);
+			expect(finished.output.stopReason).toBe("stop");
+			expect(harness.transports[0]!.closed).toBe(false);
 		} finally {
 			host.close();
 			fs.rmSync(harness.geminiDir, { recursive: true, force: true });

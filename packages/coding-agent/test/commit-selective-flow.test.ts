@@ -418,6 +418,58 @@ describe("selective commit flow", () => {
 				expect(paths(draft)).toEqual(["agent.txt"]);
 			},
 		);
+
+		posixOnly("skips a gitlink behind a symlinked parent without reading an external checkout", async () => {
+			const repo = await emptyRepo();
+			const external = await tempDir("omp-selective-external-");
+			const localModule = repo.at("a/module");
+			const externalModule = path.join(external, "module");
+			await fs.mkdir(localModule, { recursive: true });
+			await fs.mkdir(externalModule, { recursive: true });
+			await initRepo(localModule);
+			await initRepo(externalModule);
+			await commitFiles(localModule, { "content.txt": "local\n" }, "local");
+			const before = (await git(localModule, ["rev-parse", "HEAD"])).trim();
+			await commitFiles(externalModule, { "content.txt": "external\n" }, "external");
+			const externalSha = (await git(externalModule, ["rev-parse", "HEAD"])).trim();
+			await repo.git("update-index", "--add", "--cacheinfo", `160000,${before},a/module`);
+			await repo.git("commit", "-qm", "seed gitlink");
+			const head = await repo.head();
+			await fs.rm(repo.at("a"), { recursive: true });
+			await fs.symlink(external, repo.at("a"));
+
+			const headReads: string[] = [];
+			const externalDiscoveries: string[] = [];
+			const realGit = vcs.git.bind(vcs);
+			vi.spyOn(vcs, "git").mockImplementation(dir => {
+				const found = realGit(dir);
+				if (!found) return null;
+				const root = found.info().repoRoot;
+				if (root === externalModule) externalDiscoveries.push(dir);
+				return new Proxy(found, {
+					get(inner, prop) {
+						if (prop === "headSha") {
+							return async (signal?: unknown) => {
+								const sha = await inner.headSha(signal);
+								if (sha) headReads.push(sha);
+								return sha;
+							};
+						}
+						const value: unknown = Reflect.get(inner, prop, inner);
+						return typeof value === "function" ? value.bind(inner) : value;
+					},
+				});
+			});
+
+			const draft = await repo.draft();
+			expect(headReads).not.toContain(externalSha);
+			expect(externalDiscoveries).toEqual([]);
+			expect(draft.paths).not.toContain("a/module");
+			expect(draft.skipped).toContain("a/module");
+			expect(draft.show()).not.toContain(externalSha);
+			await expect(repo.commit(draft, "fix: skip external gitlink")).rejects.toThrow(/Nothing/);
+			expect(await repo.head()).toBe(head);
+		});
 	});
 
 	it("commits the agent tree's lines and leaves the user's staged and unstaged work alone", async () => {
@@ -467,6 +519,32 @@ describe("selective commit flow", () => {
 		expect(outcome.indexNotes).toEqual([]);
 		expect(await repo.git("status", "--short")).toBe("");
 		expect(await repo.git("show", "HEAD:dir/a.txt")).toBe(after);
+	});
+
+	it("deletes a git mv's old path that a symlink to the new location now covers (#23214)", async () => {
+		const repo = await emptyRepo();
+		await repo.seed({ "a/skills/X/SKILL.md": "hi\n" });
+		await fs.mkdir(repo.at(".agents/skills"), { recursive: true });
+		await repo.git("mv", "a/skills/X", ".agents/skills/X");
+		await fs.symlink("../../.agents/skills/X", repo.at("a/skills/X"));
+
+		// Reading through the link finds SKILL.md, but git sees it deleted.
+		const linkOnly = await repo.draft();
+		linkOnly.take({ path: "a/skills/X" });
+		await expect(repo.commit(linkOnly, "refactor: linked skills")).rejects.toThrow(
+			"'a/skills/X' appears as both a file and as a directory",
+		);
+
+		const draft = await repo.draft();
+		draft.take({ path: ".agents/skills/X/SKILL.md" });
+		draft.take({ path: "a/skills/X" });
+		draft.take({ path: "a/skills/X/SKILL.md" });
+		await repo.commit(draft, "refactor: moved skills");
+
+		expect(await repo.git("ls-tree", "-r", "--format=%(objectmode) %(path)", "HEAD")).toBe(
+			"100644 .agents/skills/X/SKILL.md\n120000 a/skills/X\n",
+		);
+		expect(await repo.git("fsck", "--no-progress")).toBe("");
 	});
 
 	it("syncs the shared index once another git process lets go of its lock", async () => {

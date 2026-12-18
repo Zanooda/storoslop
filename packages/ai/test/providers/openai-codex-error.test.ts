@@ -1,8 +1,10 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import {
 	createCodexProviderStreamError,
 	isRetryableCodexFailureEvent,
 } from "../../src/providers/openai-codex-responses";
+import { parseCodexError } from "../../src/providers/openai-codex/response-handler";
+import { extractProviderRetryHint } from "../../src/utils/retry-after";
 
 const resets = (code: number, remote: string) =>
 	`<StreamReset stream_id:1283, error_code:${code}, remote_reset:${remote}>`;
@@ -45,6 +47,26 @@ describe("createCodexProviderStreamError", () => {
 	] as const)("derives code from %p", (event, code) => {
 		expect(createCodexProviderStreamError(event).code).toBe(code);
 	});
+
+	it.each(["usage_not_included", "Usage_Limit_Reached"] as const)(
+		"uses the HTTP quota deadline for streaming %s",
+		async code => {
+			const now = 1_800_000_000_000;
+			const dateNow = vi.spyOn(Date, "now").mockReturnValue(now);
+			try {
+				const error = { code, resets_at: now / 1000 + 3600 };
+				const http = await parseCodexError(new Response(JSON.stringify({ error }), { status: 429 }));
+				const stream = createCodexProviderStreamError({ type: "error", error });
+				const httpRetryMs = extractProviderRetryHint("openai-codex", http.friendlyMessage);
+				const streamRetryMs = extractProviderRetryHint("openai-codex", stream.message);
+
+				expect(httpRetryMs).toBe(3_600_000);
+				expect(streamRetryMs).toBe(httpRetryMs);
+			} finally {
+				dateNow.mockRestore();
+			}
+		},
+	);
 
 	it.each([
 		{

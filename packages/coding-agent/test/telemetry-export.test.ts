@@ -8,6 +8,7 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { initTelemetryExport, isTelemetryExportEnabled } from "@oh-my-pi/pi-coding-agent/telemetry-export";
 import { estimateProviderCost } from "@oh-my-pi/pi-coding-agent/telemetry-export-otlp";
 import { cfgTelemetryOtlpExportEnabled } from "@oh-my-pi/pi-coding-agent/telemetry-settings";
+import { chunk, completionsModel, deltaChunk, runStream, userContext } from "../../ai/test/helpers/tai8";
 
 const OTEL_KEYS = [
 	"OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -163,4 +164,53 @@ describe("estimateProviderCost", () => {
 			outputUsd: 0,
 		});
 	});
+
+	it.each([
+		["authoritative zero", 0, { usd: 0, inputUsd: 0, outputUsd: 0 }],
+		["missing cost", undefined, { unavailable: "model_price_unavailable" }],
+	] as const)(
+		"distinguishes %s for an unpriced alias through the real stream",
+		async (_label, reportedCost, expected) => {
+			const model = completionsModel({
+				id: "auto-router",
+				provider: "litellm",
+				baseUrl: "http://127.0.0.1:4000/v1",
+			});
+			const wireUsage = {
+				prompt_tokens: 10,
+				completion_tokens: 5,
+				total_tokens: 15,
+				...(reportedCost === undefined ? {} : { cost: reportedCost }),
+			};
+			const { result } = await runStream(model, userContext(), [
+				[
+					deltaChunk({ role: "assistant", content: "Hello" }),
+					deltaChunk({}, "stop"),
+					chunk({ choices: [], usage: wireUsage }),
+				],
+			]);
+
+			expect(
+				estimateProviderCost(
+					{
+						provider: result.provider,
+						providerId: result.provider,
+						model: result.model,
+						modelId: model.id,
+						serviceTier: undefined,
+						usage: {
+							inputTokens: result.usage.input,
+							outputTokens: result.usage.output,
+							totalTokens: result.usage.totalTokens,
+							cachedInputTokens: result.usage.cacheRead,
+							cacheWriteTokens: result.usage.cacheWrite,
+							reasoningOutputTokens: result.usage.reasoningTokens,
+						},
+						usageCost: result.usage.cost,
+					},
+					() => false,
+				),
+			).toEqual(expected);
+		},
+	);
 });

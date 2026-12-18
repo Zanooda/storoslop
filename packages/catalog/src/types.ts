@@ -324,6 +324,8 @@ export interface Usage {
 		cacheRead: number;
 		cacheWrite: number;
 		total: number;
+		/** Whether the provider supplied an authoritative charge, including an explicit zero. */
+		providerReported?: boolean;
 	};
 }
 

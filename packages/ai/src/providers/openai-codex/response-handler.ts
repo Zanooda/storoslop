@@ -21,6 +21,11 @@ export type CodexErrorInfo = {
 	rateLimits?: CodexRateLimits;
 	raw?: string;
 };
+const CODEX_USAGE_LIMIT_CODE_PATTERN = /usage_limit_reached|usage_not_included/i;
+
+export function isCodexUsageLimitCode(code: string): boolean {
+	return CODEX_USAGE_LIMIT_CODE_PATTERN.test(code);
+}
 
 /** Non-2xx response from the Codex backend, with the parsed body retained. */
 export class CodexApiError extends ProviderHttpError {
@@ -70,7 +75,7 @@ export async function parseCodexError(response: Response): Promise<CodexErrorInf
 		const minutesUntil = (resetsAt: number | undefined): number | undefined =>
 			resetsAt ? Math.max(0, Math.round((resetsAt * 1000 - Date.now()) / 60000)) : undefined;
 
-		if (/usage_limit_reached|usage_not_included/i.test(code)) {
+		if (isCodexUsageLimitCode(code)) {
 			const planType = (err as { plan_type?: string }).plan_type;
 			const plan = planType ? ` (${String(planType).toLowerCase()} plan)` : "";
 			const mins = minutesUntil(errResetsAt ?? primary.resets_at ?? secondary.resets_at);

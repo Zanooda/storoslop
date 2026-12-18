@@ -191,26 +191,6 @@ describe("the setup page in Tern", () => {
 		expect(ui.page()).toBeUndefined();
 	}
 
-	it("shows the storoslop sign-in scene and accepts a typed API key", async () => {
-		await using ui = await nativeShell();
-		const done = runProviderSetupWizard(setupContext(ui.shell).ctx);
-		ui.type(ENTER);
-		await settle();
-
-		expect(screen(ui.page())).toEqual(["col:omp.setup.scene"]);
-		expect(byRole(region(ui.page(), "main"), "omp.setup.storoslop")).toBeDefined();
-
-		ui.type("sk");
-		expect(ui.node("input").p.text).toBe("sk");
-
-		ui.type(ESCAPE);
-		await settle();
-		expect(screen(ui.page())).toEqual(["col:omp.setup.outro"]);
-
-		ui.type(ESCAPE);
-		await done;
-	});
-
 	it("walks the first run: sign-in skipped, a chat model saved, the outro naming it, then the session", async () => {
 		await using ui = await nativeShell();
 		const { ctx, settings, events } = setupContext(ui.shell, [

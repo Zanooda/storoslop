@@ -47,11 +47,12 @@ import {
 import { type DecodedJudgment, finiteNumber, type JudgmentImageAssets, type JudgmentWire } from "./wire";
 
 function decodeSystemOne(payload: unknown): DecodedJudgment | undefined {
-	if (!isRecord(payload) || !isRecord(payload.answers)) return undefined;
+	if (!isRecord(payload) || (!isRecord(payload.answers) && !isRecord(payload.usage))) return undefined;
 	const usage = isRecord(payload.usage) ? payload.usage : {};
 	return {
 		model: typeof payload.model === "string" ? payload.model : undefined,
-		answers: payload.answers,
+		// Keep billed usage available to NativeJudge's shared rejection reporter for malformed answers.
+		answers: isRecord(payload.answers) ? payload.answers : idMap(),
 		refused: [],
 		usage: tokenUsage(finiteNumber(usage.input_tokens), finiteNumber(usage.output_tokens), finiteNumber(usage.cost)),
 	};
