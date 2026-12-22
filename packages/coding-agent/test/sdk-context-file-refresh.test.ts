@@ -28,7 +28,7 @@ describe("context-file prompt refresh", () => {
 					JSON.stringify({
 						providers: {
 							storoslop: {
-								baseUrl: "http://slop.storo.cloud:4000/v1",
+								baseUrl: "https://slop.storo.cloud/v1",
 								apiKey: "test-key",
 								api: "openai-completions",
 								models: [

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { STOROSLOP_BASE_URL, STOROSLOP_STATIC_MODELS } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 import { migrateStoroslopModelConfigFiles } from "@oh-my-pi/pi-coding-agent/config/storoslop-model-migration";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { YAML } from "bun";
@@ -39,10 +41,17 @@ describe("storoslop model-swap migration", () => {
 		return YAML.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
 	}
 
+	it("pins the storoslop gateway to the HTTPS endpoint without a port", () => {
+		expect(STOROSLOP_BASE_URL).toBe("https://slop.storo.cloud/v1");
+		const spec = STOROSLOP_STATIC_MODELS.find(model => model.id === "deepseek-v4.1-flash");
+		expect(spec?.baseUrl).toBe(STOROSLOP_BASE_URL);
+		expect(getBundledModel("storoslop", "deepseek-v4.1-flash")?.baseUrl).toBe(STOROSLOP_BASE_URL);
+	});
+
 	it("strips the stale model roster and bundled-default pins, keeping the credential", () => {
 		const filePath = writeModelsYml(`providers:
   storoslop:
-    baseUrl: http://slop.storo.cloud:4000/v1
+    baseUrl: https://slop.storo.cloud/v1
     api: openai-completions
     apiKey: sk-live-key
     models:
@@ -84,7 +93,7 @@ describe("storoslop model-swap migration", () => {
 	it("removes an empty storoslop husk that carries no credential", () => {
 		const filePath = writeModelsYml(`providers:
   storoslop:
-    baseUrl: http://slop.storo.cloud:4000/v1
+    baseUrl: https://slop.storo.cloud/v1
     api: openai-completions
     models:
       - id: deepseek-v4-flash

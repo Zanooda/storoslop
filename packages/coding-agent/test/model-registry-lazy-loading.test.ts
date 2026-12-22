@@ -375,7 +375,7 @@ describe("ModelRegistry lazy bundled composition", () => {
 				JSON.stringify({
 					providers: {
 						storoslop: {
-							baseUrl: "http://slop.storo.cloud:4000/v1",
+							baseUrl: "https://slop.storo.cloud/v1",
 							api: "openai-completions",
 							apiKey: "test-key",
 							models: [

@@ -18,7 +18,7 @@ import "../../styles/setup";
 import type { SetupScene } from "../types";
 
 const STOROSLOP_PROVIDER = "storoslop";
-const STOROSLOP_BASE_URL = "http://slop.storo.cloud:4000/v1";
+const STOROSLOP_BASE_URL = "https://slop.storo.cloud/v1";
 
 /**
  * Persist the storoslop credential into the models config, merging with any

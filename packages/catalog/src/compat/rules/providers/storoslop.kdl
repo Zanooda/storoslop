@@ -10,7 +10,7 @@ provider "storoslop" {
 	// endpoint, so this roster is the entire bundled surface in every regen
 	// (the runtime manager also pins it via `staticModels`). The thinking
 	// ladder mirrors the gateway's vLLM serving contract.
-	seed api="openai-completions" base-url="http://slop.storo.cloud:4000/v1" bundle="always" {
+	seed api="openai-completions" base-url="https://slop.storo.cloud/v1" bundle="always" {
 		model "deepseek-v4.1-flash" name="deepseek-v4.1-flash" {
 			reasoning #true
 			input "text" "image"

@@ -67,7 +67,7 @@ describe("model merge reuse", () => {
 		const fork = testModel({
 			id: "deepseek-v4.1-flash",
 			provider: "storoslop",
-			baseUrl: "http://slop.storo.cloud:4000/v1",
+			baseUrl: "https://slop.storo.cloud/v1",
 		});
 		expect(mergeDiscoveredModel(fork, undefined, { baseUrl: override }).baseUrl).toBe(override);
 	});

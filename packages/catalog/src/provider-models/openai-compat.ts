@@ -3826,7 +3826,7 @@ export function stepfunModelManagerOptions(config?: ProviderConfig): ModelManage
 // ---------------------------------------------------------------------------
 
 /** The storoslop gateway's OpenAI-compatible endpoint. */
-export const STOROSLOP_BASE_URL = "http://slop.storo.cloud:4000/v1";
+export const STOROSLOP_BASE_URL = "https://slop.storo.cloud/v1";
 
 /**
  * Fork-curated static seed for the bundled `storoslop` provider, so a fresh

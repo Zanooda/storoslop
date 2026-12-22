@@ -30,7 +30,7 @@ import { YAML } from "bun";
 // and the provider wire contract in `rules/providers/storoslop.kdl`; these
 // constants mirror that fork-private gateway for stale config migration.
 const STOROSLOP_PROVIDER = "storoslop";
-const STOROSLOP_BASE_URL = "http://slop.storo.cloud:4000/v1";
+const STOROSLOP_BASE_URL = "https://slop.storo.cloud/v1";
 
 const RETIRED_STOROSLOP_MODEL_IDS: Record<string, true> = {
 	"deepseek-v4-flash": true,
