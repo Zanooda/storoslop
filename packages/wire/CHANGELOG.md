@@ -2,11 +2,6 @@
 
 ## [Unreleased]
 
-## [1.6.4] - 2026-12-16
-
-### Added
-
-- `hello` frames accept `entryLimit`, `welcome` frames report `totalEntryCount`, and `history`/`history-chunk` frames page older transcript entries; hosts advertise the `history` feature.
 ## [19.8.7] - 2026-12-21
 
 ### Added
@@ -291,6 +286,12 @@
 ### Added
 
 - Added shared collab live-session wire contracts for the host CLI and browser guest client.
+
+## [1.6.4] - 2026-12-16
+
+### Added
+
+- `hello` frames accept `entryLimit`, `welcome` frames report `totalEntryCount`, and `history`/`history-chunk` frames page older transcript entries; hosts advertise the `history` feature.
 
 ## [1.6.3] - 2026-12-15
 
