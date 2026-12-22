@@ -11,8 +11,6 @@
  * parse the URL and compare the hostname themselves.
  */
 
-import { $env } from "@oh-my-pi/pi-utils";
-
 interface HostClassSpec {
 	/** Provider ids that imply this host class regardless of baseUrl. */
 	readonly providers?: readonly string[];
@@ -205,8 +203,8 @@ export function hasVertexUrlTemplate(baseUrl: string | undefined): boolean {
  * resolves to no host.
  */
 export function vertexUrlTemplateValues(): { project: string; location: string } | undefined {
-	const project = $env.GOOGLE_CLOUD_PROJECT || $env.GCP_PROJECT || $env.GCLOUD_PROJECT;
-	const location = $env.GOOGLE_VERTEX_LOCATION || $env.GOOGLE_CLOUD_LOCATION || $env.VERTEX_LOCATION;
+	const project = Bun.env.GOOGLE_CLOUD_PROJECT || Bun.env.GCP_PROJECT || Bun.env.GCLOUD_PROJECT;
+	const location = Bun.env.GOOGLE_VERTEX_LOCATION || Bun.env.GOOGLE_CLOUD_LOCATION || Bun.env.VERTEX_LOCATION;
 	return project && location ? { project, location } : undefined;
 }
 

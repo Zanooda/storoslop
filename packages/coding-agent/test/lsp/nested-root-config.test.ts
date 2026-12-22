@@ -61,7 +61,7 @@ describe("nested project roots", () => {
 		const root = await project();
 		await Bun.write(path.join(root, "xyz.project"), "");
 		const cwd = path.join(root, "scripts");
-		await Bun.write(path.join(cwd, ".omp", "lsp.json"), JSON.stringify({ servers: { "xyz-ls": SERVER } }));
+		await Bun.write(path.join(cwd, ".storoslop", "lsp.json"), JSON.stringify({ servers: { "xyz-ls": SERVER } }));
 		const config = loadConfig(cwd);
 
 		expect(getServersForFile(config, path.join(cwd, "loose.xyz")).map(([name]) => name)).toEqual(["xyz-ls"]);
@@ -72,7 +72,7 @@ describe("nested project roots", () => {
 		const root = tempDir.path();
 		const other = { command: process.execPath, fileTypes: [".abc"], rootMarkers: ["abc.project"] };
 		await Bun.write(
-			path.join(root, "session", ".omp", "lsp.json"),
+			path.join(root, "session", ".storoslop", "lsp.json"),
 			JSON.stringify({ servers: { "xyz-ls": SERVER, "abc-ls": other } }),
 		);
 		await Bun.write(path.join(root, "checkout", "abc.project"), "");

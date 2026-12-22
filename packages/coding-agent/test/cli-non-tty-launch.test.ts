@@ -46,6 +46,7 @@ async function launchWithoutTerminal(
 		AWS_EC2_METADATA_DISABLED: "true",
 		// Test runtime: keeps the child off the OS keychain.
 		PI_TEST_RUNTIME: "1",
+		PI_TEST_UNRESTRICTED_CHAT: "1",
 	};
 	const discoveryArgs = extensionDiscovery ? [] : ["--no-extensions"];
 	const proc = Bun.spawn([process.execPath, cliEntry, "--no-session", ...discoveryArgs, ...MODEL_ARGS, ...args], {

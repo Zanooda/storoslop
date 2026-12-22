@@ -150,6 +150,7 @@ async function startRpcServer(sessionArgs: string[] = ["--no-session"]): Promise
 				PI_NO_TITLE: "1",
 				// Test runtime: keeps the child off the OS keychain.
 				PI_TEST_RUNTIME: "1",
+				PI_TEST_UNRESTRICTED_CHAT: "1",
 			},
 			stdin: "pipe",
 			stdout: "pipe",

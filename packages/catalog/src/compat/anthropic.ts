@@ -5,7 +5,7 @@
  * pi-ai both consume these; URL matching is the one detection surface that
  * stays in code.
  */
-import { $env, logger } from "@oh-my-pi/pi-utils";
+import * as logger from "@oh-my-pi/pi-utils/logger";
 import { hostMatchesUrl, isBedrockRouteUrl } from "../hosts";
 
 const OFFICIAL_ANTHROPIC_URL = "https://api.anthropic.com";
@@ -46,7 +46,7 @@ function isAnthropicApiVersion(value: string): value is AnthropicApiVersion {
  */
 export function resolveAnthropicApiVersion(baseUrl?: string): AnthropicApiVersion {
 	if (!isOfficialAnthropicApiUrl(baseUrl)) return LEGACY_ANTHROPIC_API_VERSION;
-	const configured = $env.PI_ANTHROPIC_API_VERSION?.trim();
+	const configured = Bun.env.PI_ANTHROPIC_API_VERSION?.trim();
 	if (!configured) return LEGACY_ANTHROPIC_API_VERSION;
 	if (isAnthropicApiVersion(configured)) return configured;
 	if (warnedInvalidApiVersion !== configured) {

@@ -2010,7 +2010,7 @@ export function resolveSessionModelSelector(
 	selector: string,
 ): { model: Model<Api>; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
 	const resolved = resolveRoutedModelSelector(modelRegistry, selector);
-	if (!resolved || !modelRegistry.isModelSelectable(resolved.model)) return undefined;
+	if (!resolved || !(modelRegistry.isModelSelectable?.(resolved.model) ?? true)) return undefined;
 	// A runner kind such as web/exa (`search`, api `web-search`) has no chat transport:
 	// mapOptionsForApi throws on its api at the session's next turn.
 	const kind = modelKind(resolved.model);
