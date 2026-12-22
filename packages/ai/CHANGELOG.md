@@ -6,6 +6,131 @@
 
 - Delta-tunnel compression now requires Bun 1.4.5 or newer.
 - Antigravity CLI conversation sweeping now deletes nothing by default. Hosts must explicitly call `configureAgyConversationSweep(true)` to enable deletion after 14 idle days.
+### Added
+
+- `/login fireworks-nexus` signs in to a Fireworks Nexus plan, and `omp usage` shows its 5-hour and monthly limits ([#23851](https://github.com/can1357/oh-my-pi/pull/23851) by [@eggpeat](https://github.com/eggpeat)).
+- Added the `ollama-systemone` judgment API for decision models on Ollama and Ollama Cloud, with image support ([#23859](https://github.com/can1357/oh-my-pi/issues/23859)).
+- Added `groupResetCreditsByClears`, which groups an account's spendable saved-reset credits by the limits they clear ([#19894](https://github.com/can1357/oh-my-pi/pull/19894) by [@Xytronix](https://github.com/Xytronix)).
+
+### Fixed
+
+- Devin's SWE-2.1, SWE-2 and SWE-2 Flash stay selectable on Pro, Max and Teams plans after the daily or weekly quota is spent, and a quota refused on a metered model no longer blocks them ([#23392](https://github.com/can1357/oh-my-pi/pull/23392) by [@Xytronix](https://github.com/Xytronix)).
+- `resets.redeem` no longer spends the Claude grant offered next when the target names no credit and the account holds grants that clear different limits; it returns `credit_choice_required` and spends nothing ([#19894](https://github.com/can1357/oh-my-pi/pull/19894) by [@Xytronix](https://github.com/Xytronix)).
+- Fixed turns failing instead of retrying after transient WebSocket closes (1001, 1006, 1012, or 1013) or truncated auth gateway tunnel responses ([#23817](https://github.com/can1357/oh-my-pi/pull/23817) by [@joshrzemien](https://github.com/joshrzemien)).
+
+## [19.8.9] - 2026-12-22
+
+### Added
+
+- Added `thinkingTitles` to show short, live titles of what Claude is working on instead of thinking summaries.
+- Stencil now supports image generation and editing with `xai/grok-imagine-image-2.0` and `xai/grok-imagine-image`, using up to five reference images.
+- `video_read` results can now include a `note` after the frames to give the model additional context, such as why the audio is missing ([#23848](https://github.com/can1357/oh-my-pi/pull/23848) by [@camjac251](https://github.com/camjac251)).
+
+### Changed
+
+- Strict tools on Claude Opus 5.6 and Sonnet 5.6 no longer have the optional and union parameter limits imposed on earlier models.
+
+### Fixed
+
+- Fixed HTTP 422 errors in Gemini Decision on OpenRouter when question IDs contain characters such as `/` or `:`, or when images accompany structured state.
+- System One now reports provider refusals as refusals rather than malformed responses.
+- Fixed Claude Opus 5.6 and Sonnet 5.6 requests timing out during long reasoning, and fixed Amazon Bedrock requests using medium effort when thinking was disabled.
+- Gemini now honors the selected Google service tier when using a thinking budget. Turning reasoning off now disables thinking in Ollama and Devin without dropping chats that still have an unused persistent setting ([#23536](https://github.com/can1357/oh-my-pi/pull/23536) by [@eggpeat](https://github.com/eggpeat)).
+- Claude prompt-cache keepalive now stops when you close or switch sessions, disable keepalive, or abort a stream. It also stops after stream failures or an hour of inactivity on a stalled stream ([#23608](https://github.com/can1357/oh-my-pi/pull/23608) by [@eggpeat](https://github.com/eggpeat)).
+- Removing a Claude account during credential selection no longer transfers its quota block or Fast-mode refusal to a healthy account. Fast requests also check other accounts if the only confirmed Fast-capable account becomes blocked during a usage check ([#23578](https://github.com/can1357/oh-my-pi/pull/23578) by [@eggpeat](https://github.com/eggpeat)).
+- Fixed MCP tool calls being rejected when schema rules in `pattern` or `patternProperties` use Unicode escapes such as `\p{L}` ([#23838](https://github.com/can1357/oh-my-pi/issues/23838)).
+- Neuralwatt usage reports now show daily free energy and its 14-day history, subscription energy, API credits, and the current month's metered cost ([#23831](https://github.com/can1357/oh-my-pi/pull/23831) by [@dany-on-demand](https://github.com/dany-on-demand)).
+
+## [19.8.8] - 2026-12-21
+
+### Fixed
+
+- Claude Opus 5.6 and Sonnet 5.6 replies that end with `schema_enforcement_failed` are now treated as failed and retried instead of being accepted with invalid tool input
+
+## [19.8.7] - 2026-12-21
+
+### Changed
+
+- Reduced preparation time for Anthropic requests with large, nested tool arguments ([#23037](https://github.com/can1357/oh-my-pi/pull/23037) by [@itskaism](https://github.com/itskaism)).
+- Reduced CPU usage when streaming custom tools with Lark grammars in OpenAI Responses and Codex ([#23023](https://github.com/can1357/oh-my-pi/pull/23023) by [@itskaism](https://github.com/itskaism)).
+- Antigravity CLI now checks saved checkpoints faster after edits to long conversations ([#23008](https://github.com/can1357/oh-my-pi/pull/23008) by [@itskaism](https://github.com/itskaism)).
+
+### Fixed
+
+- Fixed SubQ encrypted reasoning traces being lost, duplicated, displayed as plain reasoning, or attributed to another model. The auth gateway now returns them as opaque `thinking_blocks` in both streaming and non-streaming responses and preserves them for SubQ across turns. Long traces also stream more efficiently ([#23704](https://github.com/can1357/oh-my-pi/pull/23704) by [@RONNCC](https://github.com/RONNCC)).
+- Fixed Antigravity CLI replaying the transcript after compacting tool results. The live conversation now continues in place ([#23782](https://github.com/can1357/oh-my-pi/pull/23782) by [@eggpeat](https://github.com/eggpeat)).
+- Fixed `omp usage` occasionally showing rate limits for the wrong OAuth credential after switching credentials ([#23636](https://github.com/can1357/oh-my-pi/issues/23636)).
+- OpenAI-compatible Chat Completions, Responses, and Azure providers now return HTTP 429 immediately when `Retry-After` exceeds `retry.maxDelayMs`, so retry and `retry.fallbackChains` policies can take over ([#23550](https://github.com/can1357/oh-my-pi/issues/23550)).
+- Fixed HTTP 400 errors when Mistral sessions continued a reasoning loop ([#23096](https://github.com/can1357/oh-my-pi/issues/23096)).
+- Provider usage checks and GitHub Copilot billing-mode detection now respect the configured provider proxy ([#22706](https://github.com/can1357/oh-my-pi/pull/22706) by [@iamSmallY](https://github.com/iamSmallY)).
+- Fixed Anthropic tool-call replay dropping literal `__proto__` keys from tool arguments containing malformed text ([#23037](https://github.com/can1357/oh-my-pi/pull/23037) by [@itskaism](https://github.com/itskaism)).
+### Fixed
+
+- Devin's SWE-2.1, SWE-2 and SWE-2 Flash stay selectable on Pro, Max and Teams plans after the daily or weekly quota is spent, and a quota refused on a metered model no longer blocks them ([#23392](https://github.com/can1357/oh-my-pi/pull/23392) by [@Xytronix](https://github.com/Xytronix))
+
+## [19.8.5] - 2026-12-20
+
+### Changed
+
+- OpenAI GPT-5.6+ requests cache the tools and static system prompt as one head that every session, subagent and fork reads, and no longer send a per-session `prompt_cache_key`, which kept sessions from reading each other's cached prompt.
+- `cacheRetention: "long"` on OpenAI GPT-5.6+ now keeps only that system-prompt head for 12 hours. Conversation writes stay at the 30-minute rate instead of the 12-hour rate, which costs twice as much.
+
+### Fixed
+
+- Fixed Google AI Ultra showing an upgrade-your-subscription error when Google requires account verification; the error now keeps Google's verification link ([#23483](https://github.com/can1357/oh-my-pi/issues/23483)).
+- Fixed relay errors reading `upstream_http2_stream_error: Upstream HTTP/2 stream failed` ending the turn; they now auto-retry. Codex turns cut by a gateway's `upstream_stream_truncated` error event now retry instead of failing outright ([#23444](https://github.com/can1357/oh-my-pi/issues/23444), [#23487](https://github.com/can1357/oh-my-pi/issues/23487)).
+- Fixed in-band tool calls stopping after one is refused as incomplete. The refused call and its parse error are now shown to the model as written, without a zero-width space after `<` that the model previously copied into later calls ([#23472](https://github.com/can1357/oh-my-pi/issues/23472)).
+
+## [19.8.3] - 2026-12-19
+
+### Breaking Changes
+
+- Removed the Factory Droid provider (`factory-droid`) after Factory began rejecting requests that declare omp’s built-in tools. This removes device-code login, the `factory-droid-agent` transport, image generation, and usage reporting for that provider ([#23382](https://github.com/can1357/oh-my-pi/pull/23382) by [@Xytronix](https://github.com/Xytronix)).
+- Removed the `geminiNativeContent` provider payload and the `disableServerSideFallback`, `omitClaudeCodeAppHeaders`, and `omitStainlessTimeoutHeader` stream options. OAuth credentials no longer include `inferenceRegion` or `activeOrganizationId`; `OAuthRequestIdentity` and `CompletionProbeCredential` no longer include `orgId` or `region`, and `OAuthAccess` no longer includes `region` ([#23382](https://github.com/can1357/oh-my-pi/pull/23382) by [@Xytronix](https://github.com/Xytronix)).
+- Removed the `normalizeSchemaForFactoryDroid`, `mapStopReasonString`, `FunctionCallOrder`, `GoogleTextBlocks`, `googleStreamChunkError`, `extractGoogleErrorMessage`, `parseImageApiResponse`, and `shouldStripThinkingHistory` exports ([#23382](https://github.com/can1357/oh-my-pi/pull/23382) by [@Xytronix](https://github.com/Xytronix)).
+
+### Added
+
+- Added the `subq-systemone` judgment API for SubQ Snap, with image inputs in `{ mediaType, base64 }` format. A `systemone` probe validates API keys even when the provider’s model list is public ([#21959](https://github.com/can1357/oh-my-pi/pull/21959) by [@pbondoer](https://github.com/pbondoer), [#22535](https://github.com/can1357/oh-my-pi/pull/22535) by [@abilliontokens](https://github.com/abilliontokens)).
+- Pi-native providers can opt into `deltaTunnel` to upload only what changed since the previous session turn. Usage attribution is preserved, and requests fall back to HTTP if the gateway does not support the tunnel.
+- Added `Tool.editPayload` so tools that accept free-form edits can show models examples of edit headers without copied headers being interpreted as edit instructions.
+
+### Fixed
+
+- SubQ Savant no longer displays encrypted reasoning traces as thinking text, while preserving reasoning context across turns ([#22535](https://github.com/can1357/oh-my-pi/pull/22535) by [@abilliontokens](https://github.com/abilliontokens)).
+- Chat Completions streams now retry when the provider reports a `server_error` mid-turn instead of ending the session.
+- Requests without tool-call markup to escape no longer insert zero-width spaces into system prompts or replayed edit calls.
+- Auth gateway Responses streams no longer repeat large Gemini thought signatures in tool argument updates, and completed responses preserve the tool call item IDs used during streaming.
+- Cache replays now honor the Responses minimum output limit and keep adaptive thinking within the replay budget ([#23347](https://github.com/can1357/oh-my-pi/pull/23347) by [@ryanskidmore](https://github.com/ryanskidmore)).
+- LiteLLM streams now report the proxy’s per-request cost even for routing aliases without a fixed price ([#23254](https://github.com/can1357/oh-my-pi/issues/23254), [#23274](https://github.com/can1357/oh-my-pi/pull/23274) by [@J4ck1e2000](https://github.com/J4ck1e2000)).
+- Anthropic-compatible models now expose the Fast toggle for aliases that resolve to first-party models, but not for models explicitly marked `firstPartyProvider: false` or models that always use Fast ([#23207](https://github.com/can1357/oh-my-pi/pull/23207) by [@pasquale95](https://github.com/pasquale95)).
+- Rejecting a concurrent request on the same Antigravity CLI session no longer triggers an idle shutdown that interrupts the active request ([#19391](https://github.com/can1357/oh-my-pi/pull/19391) by [@eggpeat](https://github.com/eggpeat)).
+- Fixed the README quick start and examples so they use the published catalog APIs and available bundled models ([#19192](https://github.com/can1357/oh-my-pi/pull/19192) by [@eggpeat](https://github.com/eggpeat))
+- Built-in provider streams now report the cancellation reason a caller supplied (such as "Interrupted by user") instead of a generic abort message; a bare cancellation still reports `Request was aborted` ([#20644](https://github.com/can1357/oh-my-pi/pull/20644) by [@eggpeat](https://github.com/eggpeat))
+- Antigravity CLI reports an oversized conversation replay as a context-overflow error, so automatic compaction starts instead of the turn failing ([#23376](https://github.com/can1357/oh-my-pi/pull/23376) by [@eggpeat](https://github.com/eggpeat))
+- Antigravity CLI side requests (composer predictions, recaps) stop their `agy` process and delete their forked conversation as soon as they finish, instead of lingering until the idle stop and the conversation sweep ([#22085](https://github.com/can1357/oh-my-pi/pull/22085) by [@eggpeat](https://github.com/eggpeat))
+
+## [19.8.2] - 2026-12-18
+
+### Added
+
+- Check Spotlight access through the auth gateway with `GET /v1/spotlight` without running a ranking.
+
+### Changed
+
+- Malformed DeepSeek tool calls now appear as failed calls that name the tool, rather than prompting a retry. When `StreamOptions.textToolCalls` is disabled, all text-based tool calls are reported as failures and none are executed.
+- DeepSeek chat-template tokens are now stripped from replies on all hosts while remaining visible in inline code.
+
+### Fixed
+
+- Text-based tool calling no longer executes tool-call or edit syntax quoted from files, web pages, or messages, including with DeepSeek, Kimi K2, and Qwen on Ollama. DeepSeek tool-call markup in fenced code blocks stays visible, and file rewrites preserve the original text.
+- When using a third-party model endpoint, reasoning tags such as `<think>` quoted from files, web pages, or messages no longer hide the rest of the reply.
+- The status-line `usage` segment, the `/usage` active-account marker, and rate-limit reset lookups now use the quota reported by the Stencil (omp pass) OAuth account ([#23317](https://github.com/can1357/oh-my-pi/issues/23317)).
+
+### Removed
+
+- DeepSeek tool-call markup is no longer stripped from structured tool-call arguments or reasoning output.
+
 ## [19.8.1] - 2026-12-18
 
 ### Fixed
@@ -2358,3 +2483,4 @@
 Older entries are archived in [packages/ai/CHANGELOG.md@4a1fc0e87afa](https://github.com/can1357/oh-my-pi/blob/4a1fc0e87afa81e01a88504c21d4150416f8d7de/packages/ai/CHANGELOG.md).
 Older entries are archived in [packages/ai/CHANGELOG.md@5b4431a99e17](https://github.com/can1357/oh-my-pi/blob/5b4431a99e179aca15bf3d9bf7dc83a52f3167ac/packages/ai/CHANGELOG.md).
 Older entries are archived in [packages/ai/CHANGELOG.md@c7726d9aa658](https://github.com/can1357/oh-my-pi/blob/c7726d9aa6580fe1edacb3ed20919a0091547d5f/packages/ai/CHANGELOG.md).
+Older entries are archived in [packages/ai/CHANGELOG.md@b7cccf0300c8](https://github.com/can1357/oh-my-pi/blob/b7cccf0300c8990c80486e09a3f5d174f079d145/packages/ai/CHANGELOG.md).

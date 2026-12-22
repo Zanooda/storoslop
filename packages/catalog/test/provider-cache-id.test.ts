@@ -6,7 +6,7 @@ import {
 	resolveModelCacheProviderId,
 	resolvePiNativeModelCacheProviderId,
 } from "@oh-my-pi/pi-catalog/provider-models";
-import { openaiCodexModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/special";
+import { openaiCodexModelManagerOptions, subqModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/special";
 import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
 
 const scope = (providerId: string, apiKey?: string, baseUrl?: string) =>
@@ -76,6 +76,18 @@ test("deployment credential cache policy comes from KDL and covers gateway roste
 		}),
 	);
 	expect(gateway).not.toContain("resolved-key");
+});
+
+test("SubQ cache scope isolates credentials and endpoints without exposing the key", () => {
+	expect(isCredentialScopedModelCacheProvider("subq")).toBe(true);
+	const key = "subq-cache-test-key";
+	const baseUrl = "https://proxy.example/subq/v1";
+	const scoped = scope("subq", key, baseUrl);
+	expect(scoped).toBe(resolveModelCacheProviderId("subq", { apiKey: key, baseUrl }));
+	expect(subqModelManagerOptions({ apiKey: key, baseUrl }).cacheProviderId).toBe(scoped);
+	expect(scoped).not.toBe(scope("subq", "other-key", baseUrl));
+	expect(scoped).not.toBe(scope("subq", key));
+	expect(scoped).not.toContain(key);
 });
 
 test("canonical-reference consumers invalidate pre-isolation cache rows", () => {

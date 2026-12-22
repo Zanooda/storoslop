@@ -557,24 +557,23 @@ describe("update-cli install target detection", () => {
 		expect(method).toBe("brew");
 	});
 
-	it("uses mise update when prioritized omp is in an active mise bin path", () => {
-		const method = resolveUpdateMethodForTest(
-			"/Users/test/.local/share/mise/installs/github-can1357-oh-my-pi/latest/bin/omp",
+	it("uses mise update when mise owns the prioritized omp launcher", () => {
+		const target = resolveUpdateTargetFromPath(
+			"/Users/test/.local/share/mise/installs/github-Zanooda-storoslop/latest/bin/omp",
 			undefined,
-			{
-				miseBinDirs: ["/Users/test/.local/share/mise/installs/github-can1357-oh-my-pi/latest/bin"],
-			},
+			{ allowPackageManagers: true, miseTool: "github:Zanooda/storoslop" },
 		);
 
-		expect(method).toBe("mise");
+		expect(target).toEqual({ method: "mise", tool: "github:Zanooda/storoslop" });
 	});
 
-	it("uses mise update when prioritized omp is a mise shim", () => {
-		const method = resolveUpdateMethodForTest("/Users/test/.local/share/mise/shims/omp", undefined, {
-			miseDataDir: "/Users/test/.local/share/mise",
+	it("uses mise update for a mise shim when mise reports the owning tool", () => {
+		const target = resolveUpdateTargetFromPath("/Users/test/.local/share/mise/shims/omp", undefined, {
+			allowPackageManagers: true,
+			miseTool: "github:Zanooda/storoslop",
 		});
 
-		expect(method).toBe("mise");
+		expect(target).toEqual({ method: "mise", tool: "github:Zanooda/storoslop" });
 	});
 });
 
@@ -585,13 +584,27 @@ describe("update-cli package manager commands", () => {
 	});
 
 	it("targets the mise GitHub backend tool and overrides release-age settings for attended updates", () => {
-		expect(buildMiseUpgradeArgs()).toEqual(["upgrade", "github:Zanooda/storoslop", "--bump", "--before", "0s"]);
-		expect(buildMiseUpgradeArgs(false)).toEqual(["upgrade", "github:Zanooda/storoslop", "--bump"]);
+		expect(buildMiseUpgradeArgs("github:Zanooda/storoslop")).toEqual([
+			"upgrade",
+			"github:Zanooda/storoslop",
+			"--bump",
+			"--before",
+			"0s",
+		]);
+		expect(buildMiseUpgradeArgs("github:Zanooda/storoslop", false)).toEqual([
+			"upgrade",
+			"github:Zanooda/storoslop",
+			"--bump",
+		]);
 		expect(buildMiseUpdateEnv({ PATH: "/bin", MISE_MINIMUM_RELEASE_AGE: "24h" })).toEqual({
 			PATH: "/bin",
 			MISE_MINIMUM_RELEASE_AGE: "0s",
 		});
-		expect(buildMiseForceInstallArgs("15.10.5")).toEqual(["install", "--force", "github:Zanooda/storoslop@15.10.5"]);
+		expect(buildMiseForceInstallArgs("github:Zanooda/storoslop", "15.10.5")).toEqual([
+			"install",
+			"--force",
+			"github:Zanooda/storoslop@15.10.5",
+		]);
 	});
 
 	it.skipIf(!miseBinary)("overrides per-tool release age during actual mise upgrade resolution", async () => {
@@ -615,7 +628,7 @@ describe("update-cli package manager commands", () => {
 			await Bun.write(
 				path.join(root, "mise.toml"),
 				`[tools]
-"github:can1357/oh-my-pi" = { version = "1", minimum_release_age = "999y", api_url = "${server.url}" }
+"github:Zanooda/storoslop" = { version = "1", minimum_release_age = "999y", api_url = "${server.url}" }
 `,
 			);
 			const env = {
@@ -646,11 +659,11 @@ describe("update-cli package manager commands", () => {
 				return stdout + stderr;
 			};
 
-			const blocked = await run(["upgrade", "github:can1357/oh-my-pi", "--bump", "--dry-run"]);
-			expect(blocked).not.toContain("Would install github:can1357/oh-my-pi@2.0.0");
+			const blocked = await run(["upgrade", "github:Zanooda/storoslop", "--bump", "--dry-run"]);
+			expect(blocked).not.toContain("Would install github:Zanooda/storoslop@2.0.0");
 
-			const allowed = await run([...buildMiseUpgradeArgs(), "--dry-run"]);
-			expect(allowed).toContain("Would install github:can1357/oh-my-pi@2.0.0");
+			const allowed = await run([...buildMiseUpgradeArgs("github:Zanooda/storoslop"), "--dry-run"]);
+			expect(allowed).toContain("Would install github:Zanooda/storoslop@2.0.0");
 		} finally {
 			server.stop(true);
 		}

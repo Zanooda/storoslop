@@ -18,7 +18,7 @@ Source: `packages/ai/src/auth-broker/`, `packages/ai/src/auth-gateway/`, `packag
                 │                                                            │
   developer ──▶ │  ┌──────────────────────────┐    ┌────────────────────┐    │
   laptop /      │  │  storoslop auth-broker serve   │◀──▶│  SQLite agent.db    │    │
-  CI / robomp   │  │  - holds refresh tokens  │    │  (canonical writer)│    │
+  CI            │  │  - holds refresh tokens  │    │  (canonical writer)│    │
                 │  │  - background refresher  │    └────────────────────┘    │
                 │  │  /v1/{snapshot,refresh,…}│                              │
                 │  └─────────┬────────────────┘                              │
@@ -34,7 +34,7 @@ Source: `packages/ai/src/auth-broker/`, `packages/ai/src/auth-gateway/`, `packag
                              │  bearer ($CONFIG_DIR/auth-gateway.token)
                              ▼
                   gateway clients
-                  (llm-git, macOS widget, robomp containers, IDE plugins, …)
+                  (llm-git, macOS widget, IDE plugins, …)
                                 │
                                 ▼ provider request with broker-resolved credential
                   api.anthropic.com / api.openai.com / …
@@ -129,7 +129,7 @@ captured before waiting.
 
 ### Version skew
 
-Every client request carries `x-storoslop-version`, and every broker response carries `storoslop-Auth-Broker-Version`. A client logs one warning each time the broker version it sees changes to one unlike its own; nothing is refused. The broker logs the client version on `snapshot served` and `stream opened`, and stores it on the install's `clients` row when a client posts its own `/v1/usage/observed` report. An auth-gateway relays its callers' reports without the header, so they leave the row's version untouched. The row is per install, which every app sharing a config root shares (`storoslop`, `robomp`), so its version is the last one any of them reported.
+Every client request carries `x-storoslop-version`, and every broker response carries `storoslop-Auth-Broker-Version`. A client logs one warning each time the broker version it sees changes to one unlike its own; nothing is refused. The broker logs the client version on `snapshot served` and `stream opened`, and stores it on the install's `clients` row when a client posts its own `/v1/usage/observed` report. An auth-gateway relays its callers' reports without the header, so they leave the row's version untouched. The row is per install, which every app sharing a config root shares (`storoslop`), so its version is the last one any of them reported.
 
 ### Codex block-scope compatibility
 
@@ -223,6 +223,7 @@ storoslop auth-gateway check   [--strict] [--json]
 | `POST` | `/v1/messages`             | bearer | Anthropic Messages wire format                                                                                                                   |
 | `POST` | `/v1/responses`            | bearer | OpenAI Responses wire format                                                                                                                     |
 | `POST` | `/v1/pi/stream`            | bearer | Native `pi-ai` stream wire format                                                                                                                |
+| `GET`  | `/v1/tunnel`               | bearer | Delta tunnel (WebSocket, `omp-tunnel.v1`): carries POSTs to the inference routes above, each uploading only what changed since the session's previous request |
 | `POST` | `/v1/systemone`            | bearer | TypeSafe System One judgments (`judge` models, e.g. `typesafe/jev-latest`); `/alpha/decisions` is the OpenRouter Decisions alias                 |
 | `POST` | `/v1/images/generations`   | bearer | Image generation, OpenAI Images JSON wire; `/v1/images` is the OpenRouter alias (`image` models)                                                 |
 | `POST` | `/v1/images/edits`         | bearer | Image edits: OpenAI multipart or OpenRouter JSON input images                                                                                    |
@@ -252,6 +253,8 @@ Inference routes record observed usage against `x-omp-install-id`, `x-omp-hostna
 TypeSafe clients using the default base-URL resolver can set `TYPESAFE_BASE_URL=http://gateway:4000` with `TYPESAFE_API_KEY=<gateway token>`. storoslop's catalog-backed `judge` role passes the model's explicit `baseUrl`, which takes precedence over that environment fallback; configure the TypeSafe provider's `baseUrl` and `apiKey` in `models.yml` to use the gateway. OpenAI-SDK-style clients use `http://gateway:4000/v1`.
 
 A credential-free storoslop ranks with Spotlight through the gateway by setting `spotlight.url` (`STENCIL_SPOTLIGHT_URL`) to `http://gateway:4000/v1/spotlight` and `STENCIL_API_KEY` to the gateway token. `POST /v1/spotlight` sends the body to Stencil Cloud as it is, so the request's `model` names a Spotlight model rather than a catalog model, and `GET /v1/models` does not list it. Without a `stencil` credential on the gateway (`storoslop auth-broker login stencil`, or `STENCIL_API_KEY` in the gateway's environment) it answers `401`, and storoslop falls back to its unranked shaping rules.
+
+storoslop checks Spotlight access with `GET` on the same URL. The gateway applies the same client scope and forwards the check to Cloud. A `204 No Content` confirms access without running a ranking or recording inference usage. A custom ranking server can implement the same check; storoslop does not send dummy rankings if `GET` is unsupported.
 
 Spotlight accepts JSON with no `Content-Encoding`, `identity`, or a single `zstd` or `gzip` coding. storoslop keeps small requests plain and sends larger requests with zstd when that reduces their size. Both the HTTP body and the decoded JSON may be at most 32 MiB each (`413` otherwise). The gateway checks the wire size and forwards the bytes and their encoding unchanged; Cloud checks the decoded size. Unsupported or stacked content codings return `415`; malformed compressed data or JSON returns `400`.
 

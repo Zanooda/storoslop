@@ -139,6 +139,7 @@ describe("plan-yolo approval autosave", () => {
 				capturedHandler = handler ?? undefined;
 			},
 			waitForSessionMessagePersistence: async () => {},
+			proposeHeadRefresh: async () => {},
 			localProtocolOptions: () => localOptions,
 		};
 		const host = new Proxy(members, {

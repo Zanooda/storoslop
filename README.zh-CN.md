@@ -607,7 +607,7 @@ storoslop 派生自 [Mario Zechner](https://github.com/mariozechner) 的 [pi-mon
 
 ### 上游基线与整合
 
-除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `a4f79e99a7`**，于 2026-12-18 合并；本 fork 自身的目标版本为 `1.6.4`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
+除 [Pi](https://github.com/badlogic/pi-mono) 血统之外，storoslop 还持续跟踪 [oh-my-pi](https://github.com/can1357/oh-my-pi) 上游（`can1357/oh-my-pi`）。最近一次集成的基线：**上游 `main` `c95e5b1f0a`**，于 2026-12-22 合并；本 fork 自身的目标版本为 `1.6.4`。fork 是有意分叉的，因此每次集成都逐个核对重叠文件，而不是盲目接受上游：
 
 **保留 fork 的部分**（fork 有意分叉之处予以保留）：
 
@@ -781,7 +781,7 @@ Issue 和 Pull Request 向所有人开放。开放 PR 目前处于**试行**阶�
 
 storoslop 基于 [MIT 许可证](LICENSE) 发布。
 
-第三方代码和内置（vendored）的上游代码，包括 `crates/builtins/LICENSE` 中标明的第三方部分，仍遵循各自上游的许可证。每个发布的组件都附带自己的 `THIRD-PARTY-NOTICES.txt`：CLI（`packages/coding-agent`）、原生插件（`packages/natives`）和 robomp（`python/robomp`）。`storoslop --license` 会打印 CLI 和原生插件的许可声明。
+第三方代码和内置（vendored）的上游代码，包括 `crates/builtins/LICENSE` 中标明的第三方部分，仍遵循各自上游的许可证。每个发布的组件都附带自己的 `THIRD-PARTY-NOTICES.txt`：CLI（`packages/coding-agent`）和原生插件（`packages/natives`）。`storoslop --license` 会打印 CLI 和原生插件的许可声明。
 
 © 2025 Mario Zechner  
 © 2025-2026 Can Bölük  

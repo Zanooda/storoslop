@@ -10,7 +10,7 @@ import {
 	PROMPTS_FILE,
 } from "../src/autoprompt/governance";
 import { buildAutopromptSeed, buildMissionPointerBlock } from "../src/autoprompt/orchestrator";
-import { toolSession } from "./helpers/tcodingagen12";
+import { headlessToolSession as toolSession } from "./helpers/ucodingagen7";
 
 const state: AutopromptRunState = {
 	root: "/tmp/autoprompt-run-root",

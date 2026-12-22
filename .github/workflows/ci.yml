@@ -28,6 +28,7 @@ on:
          # release retagged onto such a commit never triggered its run.
          - "bun.lock"
          - "bunfig.toml"
+         - ".bun-version"
          - "package.json"
          - "patches/**"
          - ".github/**"
@@ -55,6 +56,7 @@ on:
          - "rustfmt.toml"
          - "bun.lock"
          - "bunfig.toml"
+         - ".bun-version"
          - "package.json"
          - "patches/**"
          - ".github/**"
@@ -223,7 +225,7 @@ jobs:
          - uses: actions/checkout@v4
          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
            with:
-              bun-version: 1.4.5
+              bun-version-file: .bun-version
          - name: Check crate_universe entry
            run: bun scripts/gen-bazel-lock.ts --check
          - name: Refresh MODULE.bazel.lock
@@ -419,6 +421,10 @@ jobs:
               key: ${{ steps.cache.outputs.cache-key }}
 
          # ---- both paths ----
+         # Load the addons with the bun every test job runs, on either runner.
+         - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+           with:
+              bun-version-file: .bun-version
          # A corrupt download or cache entry must fail here, not as a
          # confusing dlopen error in every downstream test shard.
          - name: Smoke native addons
@@ -426,8 +432,8 @@ jobs:
            run: |
               set -euo pipefail
               # NOTE: `bun -e 'require("./x.node")'` swallows dlopen failures
-              # (exit 0 on a bogus addon); a script file enforces them in
-              # both bun and node. Verified against a corrupt .node fixture.
+              # (exit 0 on a bogus addon); a script file enforces them.
+              # Verified against a corrupt .node fixture.
               cat > "$RUNNER_TEMP/smoke-addons.js" <<'EOF'
               for (const f of process.argv.slice(2)) {
                const m = require(f);
@@ -437,9 +443,7 @@ jobs:
                }
               }
               EOF
-              loader=node
-              if command -v bun >/dev/null 2>&1; then loader=bun; fi
-              "$loader" "$RUNNER_TEMP/smoke-addons.js" \
+              bun "$RUNNER_TEMP/smoke-addons.js" \
                 "$PWD/ci-natives/natives-linux-x64/pi_natives.linux-x64.node"
          # Only main saves: an entry saved on any other ref is readable by
          # that ref alone yet counts against the shared 10 GB repo quota,
@@ -820,6 +824,8 @@ jobs:
       steps:
          - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+           with:
+              bun-version-file: .bun-version
          - name: Restore bun store
            id: bun-cache
            uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -926,6 +932,8 @@ jobs:
       steps:
          - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+           with:
+              bun-version-file: .bun-version
          - name: Restore bun store
            id: bun-cache
            uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -952,6 +960,21 @@ jobs:
            with:
               targets: ${{ matrix.native_targets }}
               cache-scope: release-${{ matrix.target_id }}
+         # macOS native addons must be Developer ID-signed and notarized before
+         # being embedded: the standalone binary extracts the addon to disk at
+         # runtime, and a browser-spawned native host can be the first to unpack
+         # it while Chrome quarantines it (com.apple.quarantine) — Gatekeeper
+         # then blocks dlopen() unless the addon carries a notarized Developer ID
+         # signature (issue #22863), mirroring the binary itself.
+         - name: Sign macOS native addon
+           if: matrix.platform == 'darwin' && env.MACOS_SIGNING == 'true'
+           env:
+              APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+              APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+              APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+              APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+              APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+           run: bash scripts/ci-macos-sign.sh "packages/natives/native/pi_natives.${{ matrix.native_targets }}.node"
          # The Apple Foundation Models bridge check lives in the Linux cross job
          # upstream; this fork builds Darwin addons natively on macOS runners, where
          # the cross-only Swift dylib probe does not apply.
@@ -1032,7 +1055,7 @@ jobs:
          - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
            with:
-              bun-version: 1.4.5
+              bun-version-file: .bun-version
          - name: Generate release notes from CHANGELOGs
            env:
               # `gh release list` (used to find the latest published GitHub
